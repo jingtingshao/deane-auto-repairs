@@ -844,7 +844,7 @@
         </section>
 
         <section id="cash-expenses-section" hidden>
-          <p class="muted small">Record cash paid out. Each line is the date, who it was paid to, and the amount.</p>
+          <p class="muted small">Record cash paid out. Each line is the date, who it was paid to, details, and the amount.</p>
           <form id="cash-expense-form" class="report-form" novalidate>
             <fieldset>
               <legend>Add cash expense</legend>
@@ -853,6 +853,7 @@
                 <label>Paid to<input id="cash-expense-name" name="name" type="text" maxlength="80" required autocomplete="off" placeholder="Name" /></label>
                 <label>Amount<input id="cash-expense-amount" name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="0.00" /></label>
               </div>
+              <label>Details<input id="cash-expense-details" name="details" type="text" maxlength="200" autocomplete="off" placeholder="What for (optional)" /></label>
               <p id="cash-expense-error" class="error" hidden></p>
               <div class="line-actions">
                 <button type="submit" class="primary" id="cash-expense-submit">Add</button>
@@ -861,7 +862,7 @@
           </form>
           <label class="list-search">
             Search
-            <input id="cash-expense-search" type="search" placeholder="Name, date, or amount" autocomplete="off" />
+            <input id="cash-expense-search" type="search" placeholder="Name, details, date, or amount" autocomplete="off" />
           </label>
           <p id="cash-expense-total" class="cash-expense-total"></p>
           <div id="cash-expense-list" class="report-list"></div>
@@ -1343,7 +1344,7 @@
     <script src="tyre-prices.js?v=20261104tieredmarkup"></script>
     <script src="customers.js?v=20260906techcustomers"></script>
     <script src="referrals.js?v=20260906usedon"></script>
-    <script src="cash-expenses.js?v=20261111cash"></script>
+    <script src="cash-expenses.js?v=20261129details"></script>
     <script src="sms-inbox.js?v=20260830yesno"></script>
     <script src="booking-alerts.js?v=20260904bookadded"></script>
   </body>

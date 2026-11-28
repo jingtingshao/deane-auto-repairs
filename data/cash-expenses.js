@@ -1,7 +1,8 @@
-/** Cash paid out of the workshop. Each row is a date, a name, and an amount. */
+/** Cash paid out of the workshop. Each row is a date, who it was paid to, details, and an amount. */
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const NAME_MAX = 80;
+const DETAILS_MAX = 200;
 const AMOUNT_MAX = 999999.99;
 
 function cashError(message) {
@@ -46,15 +47,22 @@ function cleanName(value) {
     .trim();
 }
 
+function cleanDetails(value) {
+  return String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function presentExpense(row) {
   if (!row || typeof row !== "object") return null;
   const id = String(row.id || "").trim();
   const date = String(row.date || "").slice(0, 10);
   const name = cleanName(row.name);
+  const details = cleanDetails(row.details);
   const amount = roundMoney(row.amount);
   const createdAt = String(row.createdAt || "").trim();
   if (!id || !isIsoDate(date) || !name || !Number.isFinite(amount) || amount <= 0) return null;
-  return { id, date, name, amount, createdAt };
+  return { id, date, name, details, amount, createdAt };
 }
 
 function createExpense(input, meta = {}) {
@@ -64,6 +72,9 @@ function createExpense(input, meta = {}) {
   const name = cleanName(input?.name);
   if (!name) throw cashError("Enter who the cash was paid to.");
   if (name.length > NAME_MAX) throw cashError("Name is too long.");
+
+  const details = cleanDetails(input?.details);
+  if (details.length > DETAILS_MAX) throw cashError("Details are too long.");
 
   const amount = roundMoney(input?.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -78,6 +89,7 @@ function createExpense(input, meta = {}) {
     id,
     date,
     name,
+    details,
     amount,
     createdAt: String(meta.createdAt || new Date().toISOString()),
   };
@@ -96,6 +108,7 @@ function listExpenses(rows) {
 
 module.exports = {
   NAME_MAX,
+  DETAILS_MAX,
   AMOUNT_MAX,
   createExpense,
   listExpenses,
