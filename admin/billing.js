@@ -334,7 +334,7 @@ function quoteFilters() {
 }
 
 function invoiceFilters() {
-  const monthLabel = billingMonthLabel();
+  const monthLabel = monthListActive() ? billingMonthLabel() : monthLabelFor(currentMonthKey());
   return [
     { id: "all", label: "All invoices" },
     { id: "outstanding", label: "Awaiting payment" },
@@ -346,14 +346,51 @@ function invoiceFilters() {
   ];
 }
 
-function billingMonthLabel() {
-  const key = listMonth || Admin.todayIso().slice(0, 7);
-  const [year, month] = key.split("-").map(Number);
+function currentMonthKey() {
+  return Admin.todayIso().slice(0, 7);
+}
+
+function billingMonthKey() {
+  const key = String(listMonth || currentMonthKey()).slice(0, 7);
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(key) ? key : currentMonthKey();
+}
+
+function clampBillingMonth(value) {
+  const today = currentMonthKey();
+  const key = String(value || "").slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(key)) return today;
+  return key > today ? today : key;
+}
+
+function shiftBillingMonth(delta) {
+  const [year, month] = billingMonthKey().split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + Number(delta), 1));
+  return clampBillingMonth(
+    `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`
+  );
+}
+
+function monthLabelFor(key) {
+  const [year, month] = String(key).split("-").map(Number);
   return new Date(Date.UTC(year, month - 1, 15)).toLocaleString("en-NZ", {
     month: "short",
     year: "numeric",
     timeZone: "UTC",
   });
+}
+
+function billingMonthLabel() {
+  return monthLabelFor(billingMonthKey());
+}
+
+function monthListActive() {
+  return listKind === "invoice" && (listFilter === "service_month" || listFilter === "wof_month");
+}
+
+function emptyInvoiceMessage() {
+  if (listFilter === "service_month") return `No service invoices in ${billingMonthLabel()}.`;
+  if (listFilter === "wof_month") return `No WOF invoices in ${billingMonthLabel()}.`;
+  return "No matching invoices.";
 }
 
 function matchesPartyFilter(d) {
@@ -438,8 +475,10 @@ function matchesListFilter(d) {
       return (d.paymentDates || []).some((day) => String(day).startsWith(month));
     }
     if (listFilter === "service_month" || listFilter === "wof_month") {
-      const month = listMonth || Admin.todayIso().slice(0, 7);
-      const issuedMonth = String(d.sentAt || d.createdAt || d.updatedAt || "").slice(0, 7);
+      const month = billingMonthKey();
+      const issuedMonth = String(
+        d.sortAt || d.sentAt || d.createdAt || d.updatedAt || ""
+      ).slice(0, 7);
       if (issuedMonth !== month) return false;
       return listFilter === "service_month" ? Boolean(d.hasService) : Boolean(d.hasWof);
     }
@@ -464,21 +503,45 @@ function renderBillingFilters() {
   if (!billingFilterEl) return;
   const filters = listKind === "invoice" ? invoiceFilters() : quoteFilters();
   if (!filters.some((f) => f.id === listFilter)) listFilter = "all";
-  billingFilterEl.innerHTML = filters
-    .map(
-      (f) =>
-        `<button type="button" class="ghost${f.id === listFilter ? " is-active" : ""}" data-filter="${Admin.escapeAttr(f.id)}">${Admin.escapeHtml(f.label)}</button>`
-    )
-    .join("");
+  const monthNav = monthListActive()
+    ? `<span class="billing-month-nav">
+        <button type="button" class="ghost" data-month-step="-1" aria-label="Previous month">←</button>
+        <input type="month" id="billing-list-month" value="${Admin.escapeAttr(billingMonthKey())}" max="${Admin.escapeAttr(currentMonthKey())}" aria-label="Invoice month" />
+        <button type="button" class="ghost" data-month-step="1" aria-label="Next month"${billingMonthKey() >= currentMonthKey() ? " disabled" : ""}>→</button>
+      </span>`
+    : "";
+  billingFilterEl.innerHTML =
+    filters
+      .map(
+        (f) =>
+          `<button type="button" class="ghost${f.id === listFilter ? " is-active" : ""}" data-filter="${Admin.escapeAttr(f.id)}">${Admin.escapeHtml(f.label)}</button>`
+      )
+      .join("") + monthNav;
   billingFilterEl.querySelectorAll("[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      listFilter = btn.dataset.filter;
-      if (listFilter === "service_month" || listFilter === "wof_month") {
-        listMonth = Admin.todayIso().slice(0, 7);
+      const next = btn.dataset.filter;
+      const stayingOnMonth =
+        (listFilter === "service_month" || listFilter === "wof_month") &&
+        (next === "service_month" || next === "wof_month");
+      listFilter = next;
+      if (next === "service_month" || next === "wof_month") {
+        listMonth = stayingOnMonth ? billingMonthKey() : currentMonthKey();
       }
       renderBillingFilters();
       renderBillingList();
     });
+  });
+  billingFilterEl.querySelectorAll("[data-month-step]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      listMonth = shiftBillingMonth(btn.dataset.monthStep);
+      renderBillingFilters();
+      renderBillingList();
+    });
+  });
+  billingFilterEl.querySelector("#billing-list-month")?.addEventListener("change", (event) => {
+    listMonth = clampBillingMonth(event.target.value);
+    renderBillingFilters();
+    renderBillingList();
   });
 }
 
@@ -520,7 +583,7 @@ function renderBillingList() {
                       </tr>`;
                     })
                     .join("")
-                : '<tr><td colspan="7" class="empty-table-cell">No matching invoices.</td></tr>'
+                : `<tr><td colspan="7" class="empty-table-cell">${Admin.escapeHtml(emptyInvoiceMessage())}</td></tr>`
             }
           </tbody>
         </table>

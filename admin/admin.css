@@ -562,6 +562,27 @@ label.check input {
   color: var(--blue);
 }
 
+.billing-month-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.billing-month-nav input[type="month"] {
+  width: auto;
+  padding: 0.45rem 0.55rem;
+  font-weight: 700;
+}
+
+.billing-month-nav button {
+  padding: 0.45rem 0.7rem;
+}
+
+.billing-month-nav button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .jobs-list-tools {
   margin: 0.75rem 0 0.35rem;
   display: flex;
