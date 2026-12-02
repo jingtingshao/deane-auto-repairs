@@ -488,6 +488,8 @@ function validateUpload(payload) {
       count: Number(s?.count) || 0,
     })),
     scrapedOn,
+    /** When true, upload replaces only the suppliers present in this file. */
+    merge: Boolean(payload?.merge),
   };
 }
 

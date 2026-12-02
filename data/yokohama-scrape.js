@@ -1,0 +1,283 @@
+/**
+ * Local-only Yokohama NZ dealer scrape (dealers.yokohama.co.nz).
+ * The portal is NZ-only, so this must run on the workshop PC — not on Render.
+ *
+ * Uses Playwright to log in, search sizes, click "Get Cost ..." on each row,
+ * then parse COST / stock into the same row shape as other tyre suppliers.
+ */
+
+const path = require("path");
+const { parseTyreName } = require("./tyre-suppliers");
+
+const YOKOHAMA = "https://dealers.yokohama.co.nz";
+const SEARCH_URL = `${YOKOHAMA}/WebOrder/Product/Search`;
+const DEFAULT_TYREWISE = 6.65;
+
+/** Sizes to search when no CLI sizes are given (common NZ passenger + popular). */
+const DEFAULT_SIZES = [
+  "175/65R14", "185/60R15", "185/65R15", "195/50R15", "195/55R15", "195/60R15", "195/65R15",
+  "205/55R16", "205/60R16", "205/65R16", "215/45R17", "215/50R17", "215/55R17", "215/60R16",
+  "215/65R16", "215/70R16", "225/40R18", "225/45R17", "225/50R17", "225/55R17", "225/60R17",
+  "225/65R17", "235/45R18", "235/55R17", "235/55R18", "235/60R18", "245/40R18", "245/45R18",
+];
+
+function money(text) {
+  const m = String(text || "").replace(/,/g, "").match(/-?\$?\s*(\d+(?:\.\d+)?)/);
+  return m ? Number(m[1]) : null;
+}
+
+function stockText(onHand) {
+  const s = String(onHand || "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  if (/out\s*of\s*stock|none|n\/?a/i.test(s)) return "Out of stock";
+  const plus = /(\d+)\s*\+/.exec(s);
+  if (plus) return `${plus[1]}+`;
+  const n = /(\d+)/.exec(s);
+  return n ? n[1] : s;
+}
+
+function tyrewiseFromText(text) {
+  const m = /TYREWISE\s*=\s*\$?\s*([\d.]+)/i.exec(String(text || ""));
+  return m ? Number(m[1]) : DEFAULT_TYREWISE;
+}
+
+/** Turn a Yokohama description + size/sku into a normalised supplier row. */
+function convertYokohamaRow({ sku, size, description, cost, onHand }) {
+  const costEx = money(cost);
+  if (costEx === null || costEx <= 0) return null;
+  const desc = String(description || "").replace(/\s+/g, " ").trim();
+  const sizeHint = String(size || "").toUpperCase().replace(/\s+/g, "");
+  const forParse = desc.includes(sizeHint) ? desc : `${sizeHint} ${desc}`.trim();
+  const p = parseTyreName(forParse, null, sku) || parseTyreName(`${sizeHint} ${desc}`, null, sku);
+  if (!p) return null;
+  return {
+    supplier: "Yokohama",
+    category: p.size.endsWith("C") || p.size.includes(".5") ? "Light Truck & TBR" : "Car & 4WD",
+    sku: String(sku || "").trim() || null,
+    size: p.size,
+    brand: "Yokohama",
+    pattern: p.pattern || "",
+    variant: null,
+    load_speed: p.loadSpeed || null,
+    ply: p.ply,
+    features: desc.slice(0, 200),
+    oe_fitments: null,
+    cost_ex: costEx,
+    special: false,
+    usual_ex: null,
+    rrp_incl: null,
+    tyrewise_ex: tyrewiseFromText(desc),
+    stock: stockText(onHand),
+    image: null,
+  };
+}
+
+async function loadPlaywright() {
+  try {
+    return require("playwright");
+  } catch {
+    const err = new Error(
+      "Playwright is not installed. On the workshop PC run:\n" +
+        "  npm install -D playwright\n" +
+        "  npx playwright install chromium"
+    );
+    err.code = "PLAYWRIGHT_MISSING";
+    throw err;
+  }
+}
+
+async function ensureLoggedIn(page, { username, password }) {
+  await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  const passwordBox = page.locator('input[type="password"]').first();
+  if (await passwordBox.count()) {
+    const userBox = page
+      .locator(
+        'input[name*="user" i], input[name*="User"], input[id*="user" i], input[id*="User"], input[type="text"], input[type="email"]'
+      )
+      .first();
+    await userBox.fill(String(username));
+    await passwordBox.fill(String(password));
+    const submit = page.locator('button[type="submit"], input[type="submit"], button:has-text("Log"), button:has-text("Sign")').first();
+    if (await submit.count()) await submit.click();
+    else await passwordBox.press("Enter");
+    await page.waitForLoadState("domcontentloaded");
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  }
+  if (await page.locator('input[type="password"]').count()) {
+    throw new Error("Yokohama login failed — check YOKOHAMA_USERNAME / YOKOHAMA_PASSWORD");
+  }
+}
+
+async function searchSize(page, size) {
+  const q = String(size).trim();
+  // Prefer a visible search field near the Search button.
+  const input = page.locator('input[type="text"], input[type="search"], select').first();
+  await input.waitFor({ state: "visible", timeout: 30_000 });
+  const tag = await input.evaluate((el) => el.tagName.toLowerCase());
+  if (tag === "select") {
+    // Some builds use a combo; type into a sibling textbox if present.
+    const text = page.locator('input[type="text"]').first();
+    if (await text.count()) {
+      await text.fill("");
+      await text.fill(q);
+    }
+  } else {
+    await input.fill("");
+    await input.fill(q);
+  }
+  const searchBtn = page.locator('button:has-text("Search"), input[value="Search"]').first();
+  await searchBtn.click();
+  await page.waitForTimeout(800);
+}
+
+async function revealAllCosts(page, onApi) {
+  const links = page.locator('a:has-text("Get Cost"), button:has-text("Get Cost"), text=Get Cost');
+  const n = await links.count();
+  for (let i = 0; i < n; i++) {
+    const link = links.nth(i);
+    if (!(await link.isVisible().catch(() => false))) continue;
+    try {
+      await link.click({ timeout: 5_000 });
+      await page.waitForTimeout(350);
+    } catch {
+      /* row may have refreshed */
+    }
+  }
+  // Wait until most Get Cost links are gone or costs show dollar amounts.
+  await page.waitForTimeout(500);
+  if (typeof onApi === "function") {
+    /* hook reserved for network capture */
+  }
+}
+
+async function readResultRows(page) {
+  return page.evaluate(() => {
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const rows = [];
+    const tables = [...document.querySelectorAll("table")];
+    for (const table of tables) {
+      const headers = [...table.querySelectorAll("th")].map((th) => norm(th.textContent).toUpperCase());
+      if (!headers.some((h) => h.includes("COST")) || !headers.some((h) => h.includes("SIZE"))) continue;
+      const idx = (name) => headers.findIndex((h) => h.includes(name));
+      const iSize = idx("SIZE");
+      const iDesc = idx("DESCRIPTION");
+      const iCost = idx("COST");
+      const iHand = idx("ON HAND") >= 0 ? idx("ON HAND") : idx("HAND");
+      for (const tr of table.querySelectorAll("tbody tr, tr")) {
+        const cells = [...tr.querySelectorAll("td")];
+        if (cells.length < 3) continue;
+        const sizeCell = norm(cells[iSize]?.innerText || cells[0]?.innerText);
+        if (!/\d/.test(sizeCell)) continue;
+        const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(sizeCell);
+        const sizeMatch = /(\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?|\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(sizeCell);
+        rows.push({
+          sku: skuMatch ? skuMatch[1] : "",
+          size: sizeMatch ? sizeMatch[1].replace(/\s+/g, "") : "",
+          description: norm(cells[iDesc]?.innerText || ""),
+          cost: norm(cells[iCost]?.innerText || ""),
+          onHand: norm(cells[iHand]?.innerText || ""),
+        });
+      }
+    }
+    // Fallback: div-based grids that still expose SKU + Get Cost / $cost text.
+    if (!rows.length) {
+      for (const block of document.querySelectorAll("[class*='result'], [class*='product'], tr, .row")) {
+        const text = norm(block.innerText);
+        if (!/SKU:/i.test(text) || !/\$\s*\d/.test(text)) continue;
+        const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
+        const sizeMatch = /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(text);
+        const costMatch = /\$\s*(\d+(?:\.\d+)?)/.exec(text);
+        if (!skuMatch || !costMatch) continue;
+        rows.push({
+          sku: skuMatch[1],
+          size: sizeMatch ? sizeMatch[1] : "",
+          description: text.slice(0, 240),
+          cost: `$${costMatch[1]}`,
+          onHand: /(\d+\+?)\s*(?:More Available|available)?/i.exec(text)?.[1] || "",
+        });
+      }
+    }
+    return rows;
+  });
+}
+
+/**
+ * Scrape Yokohama dealer costs for the given sizes.
+ * @returns {{ rows: object[], raw: object[], sizesTried: string[] }}
+ */
+async function scrapeYokohama({ username, password, sizes = DEFAULT_SIZES, headed = false, log = () => {} }) {
+  if (!username || !password) throw new Error("Yokohama username/password required");
+  const { chromium } = await loadPlaywright();
+  const browser = await chromium.launch({ headless: !headed });
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    locale: "en-NZ",
+  });
+  const page = await context.newPage();
+  const apiSamples = [];
+  page.on("response", async (res) => {
+    try {
+      const url = res.url();
+      if (!/cost|price|product/i.test(url)) return;
+      if (!/dealers\.yokohama\.co\.nz/i.test(url)) return;
+      const ct = res.headers()["content-type"] || "";
+      if (!/json|text|html/i.test(ct)) return;
+      const body = await res.text();
+      if (body && body.length < 20_000) apiSamples.push({ url, status: res.status(), body: body.slice(0, 4000) });
+    } catch {
+      /* ignore */
+    }
+  });
+
+  const raw = [];
+  const seen = new Set();
+  try {
+    log("Logging in to Yokohama dealers…");
+    await ensureLoggedIn(page, { username, password });
+    for (const size of sizes) {
+      log(`Search ${size}`);
+      try {
+        await searchSize(page, size);
+        await revealAllCosts(page);
+        const found = await readResultRows(page);
+        for (const r of found) {
+          const key = `${r.sku}|${r.size}|${r.cost}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          raw.push({ ...r, searched: size });
+        }
+        log(`  ${found.length} row(s)`);
+      } catch (err) {
+        log(`  failed: ${err.message}`);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+
+  const rows = [];
+  for (const r of raw) {
+    const row = convertYokohamaRow(r);
+    if (row) rows.push(row);
+  }
+  return { rows, raw, sizesTried: sizes, apiSamples };
+}
+
+function buildUploadPayload(rows, scrapedOn = new Date().toISOString().slice(0, 10)) {
+  return {
+    merge: true,
+    scrapedOn,
+    sources: [{ supplier: "Yokohama", scrapedOn, count: rows.length }],
+    rows,
+  };
+}
+
+module.exports = {
+  YOKOHAMA,
+  SEARCH_URL,
+  DEFAULT_SIZES,
+  convertYokohamaRow,
+  scrapeYokohama,
+  buildUploadPayload,
+};
