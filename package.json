@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Website + digital service report admin for Deane Auto Repairs",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-old-space-size=384 server.js",
     "site": "npx --yes serve -l 5173 .",
     "test:smoke": "node scripts/smoke-today-flows.js",
     "backup:auth": "node scripts/google-drive-auth.js"
