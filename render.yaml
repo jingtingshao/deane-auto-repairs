@@ -5,6 +5,7 @@ services:
     plan: starter
     region: singapore
     buildCommand: npm ci
+    # Starter has 512MB. The start script caps the Node heap so V8 cannot grow until the instance is killed.
     startCommand: npm start
     healthCheckPath: /api/health
     disk:

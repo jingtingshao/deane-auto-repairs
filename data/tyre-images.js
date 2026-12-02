@@ -11,7 +11,8 @@ const { nicePattern } = require("./tyre-prices");
 
 const PUBLIC_PREFIX = "/tyre-images/";
 const FILE_RE = /^[a-f0-9]{20}\.webp$/;
-const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_INPUT_PIXELS = 40_000_000;
 const RETRY_FAILED_MS = 7 * 24 * 60 * 60 * 1000;
 const SIZE_PX = 360;
 // Plain product shots first; Wing pictures are often banners with text.
@@ -65,7 +66,7 @@ function publicUrl(entry) {
 
 /** Square white-background WebP, small enough for a phone. */
 async function toCardImage(sharp, buffer) {
-  return sharp(buffer, { failOn: "none" })
+  return sharp(buffer, { failOn: "none", limitInputPixels: MAX_INPUT_PIXELS })
     .rotate()
     .resize({ width: SIZE_PX, height: SIZE_PX, fit: "contain", background: "#ffffff" })
     .flatten({ background: "#ffffff" })
