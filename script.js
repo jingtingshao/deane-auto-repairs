@@ -279,7 +279,7 @@
     if (tyreBrand) tyreBrand.value = "";
   };
 
-  // Full catalogue for Brand menu (every brand for this size). Curated cards stay in sizes[].
+  // Full catalogue for this size (every brand/model with a price).
   const tyreCatalogueForSize = (size) => tyrePrices?.brands?.[size] || tyrePrices?.sizes?.[size] || [];
 
   const fillTyreBrands = () => {
@@ -316,12 +316,10 @@
     const size = currentTyreSize();
     const brand = tyreBrand?.value || "";
     const catalogue = tyreCatalogueForSize(size);
-    // All brands: curated website cards; a chosen brand uses the full catalogue.
-    const options = brand
-      ? catalogue.filter((o) => o.brand === brand).sort((a, b) => a.price - b.price)
-      : tyrePrices.sizes?.[size]?.length
-        ? [...tyrePrices.sizes[size]].sort((a, b) => a.price - b.price)
-        : [...catalogue].sort((a, b) => a.price - b.price);
+    // Size search lists every priced model; Brand narrows the same list.
+    const options = (brand ? catalogue.filter((o) => o.brand === brand) : [...catalogue]).sort(
+      (a, b) => a.price - b.price || a.brand.localeCompare(b.brand) || a.pattern.localeCompare(b.pattern)
+    );
     if (!options.length) {
       const empty = document.createElement("p");
       empty.className = "tyre-quotes-empty";

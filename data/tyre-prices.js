@@ -123,13 +123,12 @@ function nicePattern(pattern) {
     .slice(0, 40);
 }
 
-/** How many distinct brands to show per tier on the website (stock preferred, then cheapest). */
+/** How many distinct brands per tier for popular-size summary cards (stock preferred, then cheapest). */
 const WEBSITE_BRANDS_PER_TIER = 3;
 
 /**
- * Website cards: up to WEBSITE_BRANDS_PER_TIER brands per tier.
- * Budget / Mid-range / Premium all stay available even when a lower tier
- * is not cheaper — guests can still pick those brands from the Brand menu.
+ * Popular-size summary picks: up to WEBSITE_BRANDS_PER_TIER brands per tier.
+ * Size search on the website uses the full brands catalogue, not these picks.
  */
 function websitePicks(rows, settings) {
   const usable = rows.filter((r) => num(r.cost_ex) && r.brand && r.brand !== "Other");

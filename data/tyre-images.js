@@ -22,7 +22,7 @@ function modelKey(brand, pattern) {
   return `${brand || ""}|${pattern || ""}`.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-/** Every model shown on the website (curated cards and the Brand menu). */
+/** Every model shown on the website size search (full catalogue). */
 function websiteModels(published) {
   const models = new Map();
   for (const group of [published?.sizes, published?.brands]) {
