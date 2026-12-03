@@ -49,6 +49,7 @@ const aaBatteries = require("./data/aa-batteries");
 const vitoraTyres = require("./data/vitora-tyres");
 const my2016SparkPlugs = require("./data/my2016-spark-plugs");
 const my2016Filters = require("./data/my2016-filters");
+const my2016Batteries = require("./data/my2016-batteries");
 const topstarBrakePads = require("./data/topstar-brake-pads");
 const supplierProfiles = require("./data/supplier-profiles");
 const supplierNames = require("./data/supplier-names");
@@ -11985,6 +11986,11 @@ try {
   runStockImportOnce(my2016Filters.AIR_IMPORT_ID, my2016Filters.applyAirToStock);
 } catch (err) {
   console.error("Could not import My2016 consignment air filters:", err);
+}
+try {
+  runStockImportOnce(my2016Batteries.IMPORT_ID, my2016Batteries.applyToStock);
+} catch (err) {
+  console.error("Could not import My2016 consignment batteries:", err);
 }
 try {
   runStockImportOnce(topstarBrakePads.IMPORT_ID, topstarBrakePads.applyToStock);
