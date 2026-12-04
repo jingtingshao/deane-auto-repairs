@@ -145,26 +145,111 @@ async function ensureLoggedIn(page, { username, password }) {
   }
 }
 
+async function describeControls(page) {
+  return page.evaluate(() => {
+    const vis = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+    const pick = (el) => ({
+      tag: el.tagName.toLowerCase(),
+      type: el.getAttribute("type") || "",
+      name: el.getAttribute("name") || "",
+      id: el.id || "",
+      role: el.getAttribute("role") || "",
+      className: String(el.className || "").slice(0, 80),
+      placeholder: el.getAttribute("placeholder") || "",
+      visible: vis(el),
+      value: String(el.value || "").slice(0, 40),
+      text: String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40),
+    });
+    return {
+      url: location.href,
+      title: document.title,
+      inputs: [...document.querySelectorAll("input, select, textarea, [contenteditable='true'], [role='combobox']")].map(pick),
+      buttons: [...document.querySelectorAll("button, a, input[type='button'], input[type='submit']")]
+        .filter(vis)
+        .map(pick)
+        .slice(0, 40),
+    };
+  });
+}
+
+async function fillSearchQuery(page, q) {
+  // Try common control shapes used by WebOrder search pages.
+  const tries = [
+    async () => {
+      const quick = page.getByRole("button", { name: /Quick Size/i });
+      if (await quick.count()) await quick.first().click().catch(() => {});
+    },
+    async () => {
+      const byLabel = page.getByLabel(/tyre search|search|size/i);
+      if (await byLabel.count()) {
+        await byLabel.first().fill(q);
+        return true;
+      }
+      return false;
+    },
+    async () => {
+      const combo = page.getByRole("combobox");
+      if (await combo.count()) {
+        await combo.first().click();
+        await combo.first().fill(q);
+        return true;
+      }
+      return false;
+    },
+    async () => {
+      const box = page.locator("input:visible, textarea:visible, [contenteditable='true']:visible").first();
+      if (!(await box.count())) return false;
+      const editable = await box.evaluate((el) => el.getAttribute("contenteditable") === "true");
+      if (editable) {
+        await box.click();
+        await page.keyboard.press("Control+A");
+        await page.keyboard.type(q);
+      } else {
+        await box.fill(q);
+      }
+      return true;
+    },
+    async () => {
+      // Last resort: focus whatever looks like the main search and type.
+      await page.mouse.click(400, 220);
+      await page.keyboard.press("Control+A");
+      await page.keyboard.type(q);
+      return true;
+    },
+  ];
+
+  // Always try Quick Size first (matches the portal UI).
+  await tries[0]();
+  for (const step of tries.slice(1)) {
+    if (await step()) return;
+  }
+}
+
 async function searchSize(page, size) {
   const q = String(size).trim();
-  // Prefer a visible search field near the Search button.
-  const input = page.locator('input[type="text"], input[type="search"], select').first();
-  await input.waitFor({ state: "visible", timeout: 30_000 });
-  const tag = await input.evaluate((el) => el.tagName.toLowerCase());
-  if (tag === "select") {
-    // Some builds use a combo; type into a sibling textbox if present.
-    const text = page.locator('input[type="text"]').first();
-    if (await text.count()) {
-      await text.fill("");
-      await text.fill(q);
-    }
-  } else {
-    await input.fill("");
-    await input.fill(q);
+  // Make sure we are on the search page after login redirects.
+  if (!/Product\/Search/i.test(page.url())) {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
   }
-  const searchBtn = page.locator('button:has-text("Search"), input[value="Search"]').first();
-  await searchBtn.click();
-  await page.waitForTimeout(800);
+  await page.getByRole("button", { name: /^Search$/i }).or(page.getByText(/^Search$/i)).first().waitFor({
+    state: "visible",
+    timeout: 30_000,
+  }).catch(() => {});
+
+  await fillSearchQuery(page, q);
+
+  const searchBtn = page.getByRole("button", { name: /^Search$/i }).or(page.locator('input[value="Search"]')).first();
+  if (await searchBtn.count()) await searchBtn.click();
+  else await page.keyboard.press("Enter");
+  await page.waitForTimeout(1200);
+
+  // If nothing useful appeared, throw with a control dump for the next fix.
+  const hasGetCost = await page.getByText(/Get Cost/i).count();
+  const hasSku = await page.getByText(/SKU:/i).count();
+  if (!hasGetCost && !hasSku) {
+    const dump = await describeControls(page);
+    throw new Error(`No search results for ${q}. Page controls: ${JSON.stringify(dump)}`);
+  }
 }
 
 async function revealAllCosts(page) {
