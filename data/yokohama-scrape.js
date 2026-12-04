@@ -86,63 +86,79 @@ async function loadPlaywright() {
   }
 }
 
+async function openSearchTyres(page) {
+  // Angular SPA: search UI only appears after clicking SEARCH TYRES.
+  const tab = page.getByRole("button", { name: /SEARCH TYRES/i }).or(page.getByText(/SEARCH TYRES/i));
+  if (await tab.count()) {
+    await tab.first().click();
+    await page.waitForTimeout(800);
+  } else {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+  }
+  // Wait for something that only exists on the search screen.
+  await page
+    .getByText(/Quick Size|Common Searches|Manufacturer|Tyre Search|LOAD INDEX/i)
+    .first()
+    .waitFor({ state: "visible", timeout: 30_000 })
+    .catch(() => {});
+}
+
 async function ensureLoggedIn(page, { username, password }) {
-  await page.goto(YOKOHAMA + "/", { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
-  await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  await page.goto(YOKOHAMA + "/WebOrder/", { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+  await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
 
   const passwordBox = page.locator('input[type="password"]:visible').first();
-  if (!(await passwordBox.count())) {
-    // Already on the search page / session cookie still valid.
-    return;
-  }
-
-  // Prefer real login fields; never use hidden inputs like UserRequestedUx.
-  const userCandidates = [
-    'input[name="Username"]:visible',
-    'input[name="UserName"]:visible',
-    'input[name="username"]:visible',
-    'input[name="Account"]:visible',
-    'input[name="account"]:visible',
-    'input[id="Username"]:visible',
-    'input[id="UserName"]:visible',
-    'input[type="email"]:visible',
-    'input[type="text"]:visible',
-  ];
-  let userBox = null;
-  for (const sel of userCandidates) {
-    const loc = page.locator(sel).first();
-    if (await loc.count()) {
-      userBox = loc;
-      break;
+  if (await passwordBox.count()) {
+    // Prefer real login fields; never use hidden inputs like UserRequestedUx.
+    const userCandidates = [
+      'input[name="Username"]:visible',
+      'input[name="UserName"]:visible',
+      'input[name="username"]:visible',
+      'input[name="Account"]:visible',
+      'input[name="account"]:visible',
+      'input[id="Username"]:visible',
+      'input[id="UserName"]:visible',
+      'input[type="email"]:visible',
+      'input[type="text"]:visible',
+    ];
+    let userBox = null;
+    for (const sel of userCandidates) {
+      const loc = page.locator(sel).first();
+      if (await loc.count()) {
+        userBox = loc;
+        break;
+      }
     }
-  }
-  if (!userBox) {
-    const names = await page.locator("input").evaluateAll((els) =>
-      els.map((el) => ({
-        type: el.type,
-        name: el.name,
-        id: el.id,
-        visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length),
-      }))
-    );
-    throw new Error(`Yokohama login form not found. Inputs: ${JSON.stringify(names)}`);
-  }
+    if (!userBox) {
+      const names = await page.locator("input").evaluateAll((els) =>
+        els.map((el) => ({
+          type: el.type,
+          name: el.name,
+          id: el.id,
+          visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length),
+        }))
+      );
+      throw new Error(`Yokohama login form not found. Inputs: ${JSON.stringify(names)}`);
+    }
 
-  await userBox.fill(String(username));
-  await passwordBox.fill(String(password));
-  const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
-  if (await submit.count()) await submit.click();
-  else {
-    const textSubmit = page.getByRole("button", { name: /log|sign/i }).first();
-    if (await textSubmit.count()) await textSubmit.click();
-    else await passwordBox.press("Enter");
+    await userBox.fill(String(username));
+    await passwordBox.fill(String(password));
+    const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
+    if (await submit.count()) await submit.click();
+    else {
+      const textSubmit = page.getByRole("button", { name: /log|sign/i }).first();
+      if (await textSubmit.count()) await textSubmit.click();
+      else await passwordBox.press("Enter");
+    }
+    await page.waitForLoadState("domcontentloaded");
+    await page.waitForTimeout(1000);
   }
-  await page.waitForLoadState("domcontentloaded");
-  await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
 
   if (await page.locator('input[type="password"]:visible').count()) {
     throw new Error("Yokohama login failed — check YOKOHAMA_USERNAME / YOKOHAMA_PASSWORD");
   }
+
+  await openSearchTyres(page);
 }
 
 async function describeControls(page) {
@@ -227,10 +243,7 @@ async function fillSearchQuery(page, q) {
 
 async function searchSize(page, size) {
   const q = String(size).trim();
-  // Make sure we are on the search page after login redirects.
-  if (!/Product\/Search/i.test(page.url())) {
-    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
-  }
+  await openSearchTyres(page);
   await page.getByRole("button", { name: /^Search$/i }).or(page.getByText(/^Search$/i)).first().waitFor({
     state: "visible",
     timeout: 30_000,
