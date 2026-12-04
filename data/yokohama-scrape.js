@@ -130,11 +130,13 @@ async function ensureLoggedIn(page, { username, password }) {
 
   await userBox.fill(String(username));
   await passwordBox.fill(String(password));
-  const submit = page
-    .locator('button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Log"):visible, button:has-text("Sign"):visible')
-    .first();
+  const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
   if (await submit.count()) await submit.click();
-  else await passwordBox.press("Enter");
+  else {
+    const textSubmit = page.getByRole("button", { name: /log|sign/i }).first();
+    if (await textSubmit.count()) await textSubmit.click();
+    else await passwordBox.press("Enter");
+  }
   await page.waitForLoadState("domcontentloaded");
   await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
 
@@ -165,24 +167,22 @@ async function searchSize(page, size) {
   await page.waitForTimeout(800);
 }
 
-async function revealAllCosts(page, onApi) {
-  const links = page.locator('a:has-text("Get Cost"), button:has-text("Get Cost"), text=Get Cost');
+async function revealAllCosts(page) {
+  // Use getByText — do not mix text= engine into a CSS selector list.
+  const links = page.getByText(/Get Cost/i);
   const n = await links.count();
   for (let i = 0; i < n; i++) {
     const link = links.nth(i);
     if (!(await link.isVisible().catch(() => false))) continue;
     try {
       await link.click({ timeout: 5_000 });
-      await page.waitForTimeout(350);
+      await page.waitForTimeout(400);
     } catch {
       /* row may have refreshed */
     }
   }
-  // Wait until most Get Cost links are gone or costs show dollar amounts.
-  await page.waitForTimeout(500);
-  if (typeof onApi === "function") {
-    /* hook reserved for network capture */
-  }
+  // Let late cost XHRs settle.
+  await page.waitForTimeout(600);
 }
 
 async function readResultRows(page) {
