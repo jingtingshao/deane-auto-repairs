@@ -50,7 +50,7 @@ if (!username || !password) {
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
     capturePhotos
-      ? "Yokohama scrape photos-v1 — prices first, then photos (picturesOnly zip)"
+      ? "Yokohama scrape photos-v2 — tread photos only (rejects brand logos)"
       : "Yokohama scrape clean-v3 — prices only"
   );
 
