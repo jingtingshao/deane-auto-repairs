@@ -294,9 +294,23 @@ const VALUE_TYPES = {
   "Passenger Car Radial": "Car & 4WD",
   "Ultra High Performance": "Car & 4WD",
   "Recreational Vehicle": "Car & 4WD",
+  "SUV": "Car & 4WD",
+  "4x4": "Car & 4WD",
+  "4WD": "Car & 4WD",
   "Light Truck": "Light Truck & TBR",
   "Truck Bus Radial": "Light Truck & TBR",
+  "Commercial": "Light Truck & TBR",
+  "Van": "Light Truck & TBR",
 };
+
+function valueTyresCategory(typ) {
+  const t = String(typ || "").trim();
+  if (VALUE_TYPES[t]) return VALUE_TYPES[t];
+  if (/truck|light\s*truck|commercial|van|tbr|bus/i.test(t)) return "Light Truck & TBR";
+  if (/passenger|radial|uhp|performance|suv|4x4|4wd|recreational|pcr/i.test(t)) return "Car & 4WD";
+  // Unknown portal type labels — keep the tyre rather than dropping it.
+  return "Car & 4WD";
+}
 
 async function fetchValueTyres({ email: code, password }) {
   const s = createSession();
@@ -309,10 +323,11 @@ async function fetchValueTyres({ email: code, password }) {
     body: formBody([["_token", token], ["accredo_code", code], ["password", password], ["remember", "on"]]),
   });
   const rows = [];
+  // Do not filter isSpecial/isSales/isClearance — those flags were returning a tiny subset (~13).
   for (let page = 1, last = 1; page <= last && page < 400; page++) {
     const xsrf = s.cookie("XSRF-TOKEN");
     const res = await s.request(
-      `${VALUE}/api/portal/products/list?page=${page}&type=&brand=&sort=recommended&application=&tyreSize=&isSpecial=false&isSales=false&sales=&isClearance=undefined&priceLabel=&promoName=`,
+      `${VALUE}/api/portal/products/list?page=${page}&type=&brand=&sort=recommended&application=&tyreSize=&sales=&priceLabel=&promoName=`,
       {
         headers: {
           Accept: "application/json",
@@ -324,14 +339,16 @@ async function fetchValueTyres({ email: code, password }) {
     );
     if (res.status === 401 || res.status === 419) throw new Error("Value Tyres login failed");
     const j = await readJson(res, "Value Tyres");
-    last = j.meta?.last_page || 1;
-    for (const n of j.data || []) {
+    last = j.meta?.last_page || j.last_page || 1;
+    const chunk = j.data || j.products || [];
+    for (const n of chunk) {
       rows.push([
         n.id, n.product_code, n.description, n.brand?.name, n.sub_brand, n.pattern, n.type, n.direction?.name,
         n.price, n.was_price, n.rrp_price, n.is_custom_price, n.custom_price, n.is_stock_local, n.is_stock_national,
         n.hscode?.price, n.discontinued, n.promotion_name, n.decibel_rating, n.image_url || "",
       ]);
     }
+    if (!chunk.length && page === 1) break;
     await sleep(PAGE_DELAY_MS);
   }
   if (!rows.some((r) => Number(r[8]) > 0)) throw new Error("Value Tyres login failed: no trade prices returned");
@@ -344,11 +361,10 @@ function convertValueTyres(data) {
   const out = [];
   for (const r of data.rows || []) {
     const [, code, desc, brand, , , typ, direction, price, wasPrice, rrp, isCustom, customPrice, stockLocal, , fee, discontinued, promo, , img] = r;
-    const category = VALUE_TYPES[typ];
-    if (!category) continue;
+    const category = valueTyresCategory(typ);
     const p = parseTyreName(desc, null, null);
     const cost = Number(isCustom && customPrice ? customPrice : price || 0);
-    if (!p || !cost) continue;
+    if (!p?.size || !cost) continue;
     const words = p.description.split(" ");
     let sizeTok = words.findIndex((w) => /\d.*R\d/.test(w.toUpperCase()));
     if (sizeTok < 0) sizeTok = 0;
