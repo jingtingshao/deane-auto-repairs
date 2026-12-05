@@ -699,35 +699,146 @@ function harvestImagesFromJson(value, into, base = YOKOHAMA) {
   }
 }
 
-async function countProductImages(page) {
-  return page.evaluate(() => {
-    let n = 0;
-    for (const img of document.querySelectorAll("img")) {
-      const src = img.currentSrc || img.src || img.getAttribute("data-src") || "";
-      if (!src || src.startsWith("data:")) continue;
-      if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale|avatar/i.test(src)) continue;
-      const w = img.naturalWidth || img.width || Number(img.getAttribute("width")) || 0;
-      const h = img.naturalHeight || img.height || Number(img.getAttribute("height")) || 0;
-      if (w && h && (w < 40 || h < 40)) continue;
-      n += 1;
-    }
-    return n;
-  });
+/** True if an <img> looks like a tyre thumbnail (not a status/chrome icon / logo bar). */
+function isProductThumbJs() {
+  return `(img) => {
+    if (!img || img.tagName !== "IMG") return false;
+    const src = String(img.currentSrc || img.src || img.getAttribute("data-src") || img.getAttribute("ng-src") || "");
+    if (/icon|sprite|logo|brand|banner|header|blank\\.|1x1|favicon|prohibited|avatar|wordmark/i.test(src)) return false;
+    const r = img.getBoundingClientRect();
+    const w = Math.max(r.width, img.naturalWidth || 0, Number(img.getAttribute("width")) || 0);
+    const h = Math.max(r.height, img.naturalHeight || 0, Number(img.getAttribute("height")) || 0);
+    if (w < 36 || h < 36) return false;
+    if (r.y < 60) return false; // header chrome
+    const ratio = w / Math.max(h, 1);
+    if (ratio > 2.2 || ratio < 0.45) return false; // Yokohama wordmark bars
+    return true;
+  }`;
 }
 
-/** Switch list → detail/picture layout (only during the photo pass). */
+async function countProductImages(page) {
+  return page.evaluate((checkSrc) => {
+    const isThumb = new Function(`return ${checkSrc}`)();
+    let n = 0;
+    for (const img of document.querySelectorAll("img")) {
+      if (isThumb(img)) n += 1;
+    }
+    return n;
+  }, isProductThumbJs());
+}
+
+async function waitForProductImages(page, min = 1, timeoutMs = 5_000) {
+  try {
+    await page.waitForFunction(
+      ({ minCount, checkSrc }) => {
+        const isThumb = new Function(`return ${checkSrc}`)();
+        let n = 0;
+        for (const img of document.querySelectorAll("img")) {
+          if (isThumb(img)) n += 1;
+        }
+        return n >= minCount;
+      },
+      { minCount: min, checkSrc: isProductThumbJs() },
+      { timeout: timeoutMs }
+    );
+  } catch {
+    /* keep going */
+  }
+}
+
+/**
+ * Compact list hides photos. Click left-edge expand triangles so DESCRIPTION
+ * tread thumbnails appear (every size has them on the dealer portal).
+ */
+async function expandResultRows(page, log = () => {}) {
+  let imgs = await countProductImages(page);
+  if (imgs >= 1) return imgs;
+
+  for (let pass = 0; pass < 4; pass++) {
+    const specsBefore = await page.getByText(/^Specifications$/i).count();
+    const clicked = await page.evaluate(() => {
+      let n = 0;
+      const seen = new Set();
+      const selectors = [
+        "tr td:first-child i",
+        "tr td:first-child span",
+        "tr td:first-child a",
+        "tr td:first-child button",
+        "tr td:first-child img",
+        "[class*='k-i-expand']",
+        "[class*='expand']",
+        ".fa-caret-right",
+        ".fa-chevron-right",
+        ".glyphicon-chevron-right",
+        "[class*='collapsed']",
+      ];
+      for (const sel of selectors) {
+        for (const el of document.querySelectorAll(sel)) {
+          const r = el.getBoundingClientRect();
+          if (r.width < 4 || r.height < 4 || r.width > 44 || r.height > 44) continue;
+          if (r.y < 90 || r.x > 90) continue;
+          const key = `${Math.round(r.x)}:${Math.round(r.y)}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          try {
+            el.click();
+            n += 1;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      if (!n) {
+        for (const node of document.querySelectorAll("td, div, span")) {
+          const t = String(node.textContent || "");
+          if (!/SKU:\s*[A-Z0-9]/i.test(t) || t.length > 80) continue;
+          const row = node.closest("tr") || node.parentElement;
+          if (!row) continue;
+          const box = row.getBoundingClientRect();
+          for (const el of row.querySelectorAll("i, span, a, button, img")) {
+            const r = el.getBoundingClientRect();
+            if (r.x > box.x + 50 || r.width > 40 || r.height > 40) continue;
+            if (r.width < 4 || r.height < 4) continue;
+            try {
+              el.click();
+              n += 1;
+              break;
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }
+      return n;
+    });
+
+    await page.waitForTimeout(550);
+    await waitForProductImages(page, 1, 3_000);
+    imgs = await countProductImages(page);
+    const specsAfter = await page.getByText(/^Specifications$/i).count();
+    if (imgs >= 1 || specsAfter > specsBefore) {
+      log(`  expanded rows (${imgs} photos, ${specsAfter} specs panel(s))`);
+      return imgs;
+    }
+    if (!clicked) break;
+  }
+  return imgs;
+}
+
+/** Switch list → picture/grid view and/or expand rows (photo pass only). */
 async function preferPictureView(page, log = () => {}) {
   let imgs = await countProductImages(page);
   if (imgs >= 1) return imgs;
 
   const tryClick = async (loc, label) => {
     const n = await loc.count();
-    for (let i = 0; i < Math.min(n, 6); i++) {
+    for (let i = 0; i < Math.min(n, 8); i++) {
       const el = loc.nth(i);
       if (!(await el.isVisible().catch(() => false))) continue;
       try {
         await el.click({ timeout: 3_000 });
-        await page.waitForTimeout(700);
+        await page.waitForTimeout(800);
+        await waitForProductImages(page, 1, 3_000);
         imgs = await countProductImages(page);
         if (imgs >= 1) {
           log(`  switched to picture view via ${label} (${imgs} photos)`);
@@ -743,13 +854,51 @@ async function preferPictureView(page, log = () => {}) {
   if (
     await tryClick(
       page.locator(
-        'button[title*="Detail" i], button[title*="Image" i], button[title*="Picture" i], button[title*="Photo" i], button[title*="Card" i], button[title*="Grid" i], button[title*="Gallery" i], button[aria-label*="Detail" i], button[aria-label*="Image" i], button[aria-label*="Picture" i], button[aria-label*="Grid" i], a[title*="Detail" i], a[title*="Image" i], a[title*="Picture" i]'
+        'button[title*="Detail" i], button[title*="Image" i], button[title*="Picture" i], button[title*="Photo" i], button[title*="Card" i], button[title*="Grid" i], button[title*="Gallery" i], button[aria-label*="Detail" i], button[aria-label*="Image" i], button[aria-label*="Picture" i], button[aria-label*="Grid" i], a[title*="Detail" i], a[title*="Image" i], a[title*="Picture" i], a[title*="Grid" i]'
       ),
       "title"
     )
   ) {
     return imgs;
   }
+
+  const headerSwitched = await page.evaluate(() => {
+    const icons = [...document.querySelectorAll("button, a, i, span, div")]
+      .map((el) => ({ el, r: el.getBoundingClientRect() }))
+      .filter(
+        ({ r }) =>
+          r.y >= 0 && r.y < 78 && r.x < 240 && r.width >= 14 && r.width <= 56 && r.height >= 14 && r.height <= 56
+      )
+      .sort((a, b) => a.r.x - b.r.x);
+    const picked = [];
+    for (const item of icons) {
+      const last = picked[picked.length - 1];
+      if (last && Math.abs(last.r.x - item.r.x) < 8) continue;
+      picked.push(item);
+      if (picked.length >= 5) break;
+    }
+    for (let i = Math.min(picked.length, 4) - 1; i >= 1; i--) {
+      try {
+        picked[i].el.click();
+        return i + 1;
+      } catch {
+        /* next */
+      }
+    }
+    return 0;
+  });
+  if (headerSwitched) {
+    await page.waitForTimeout(900);
+    await waitForProductImages(page, 1, 4_000);
+    imgs = await countProductImages(page);
+    if (imgs >= 1) {
+      log(`  switched to picture view via header icon #${headerSwitched} (${imgs} photos)`);
+      return imgs;
+    }
+  }
+
+  imgs = await expandResultRows(page, log);
+  if (imgs >= 1) return imgs;
 
   if (
     await tryClick(
@@ -766,6 +915,95 @@ async function preferPictureView(page, log = () => {}) {
   return imgs;
 }
 
+/** Map SKU → best absolute tread thumb URL currently visible. */
+async function harvestVisibleProductImages(page) {
+  return page.evaluate((checkSrc) => {
+    const isThumb = new Function(`return ${checkSrc}`)();
+    const absUrl = (img) => {
+      const raw =
+        img.currentSrc ||
+        img.getAttribute("data-src") ||
+        img.getAttribute("data-lazy-src") ||
+        img.getAttribute("data-original") ||
+        img.getAttribute("ng-src") ||
+        img.src ||
+        img.getAttribute("src") ||
+        "";
+      if (!raw || raw.startsWith("data:")) return "";
+      try {
+        return new URL(raw, location.href).href;
+      } catch {
+        return raw;
+      }
+    };
+    const out = {};
+    for (const el of document.querySelectorAll("tr, div, li, article, section, td")) {
+      const text = String(el.innerText || "").replace(/\s+/g, " ").trim();
+      if (text.length < 10 || text.length > 1200) continue;
+      const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
+      if (!skuMatch) continue;
+      if (!/\d{3}\s*\/\s*\d{2}\s*R/i.test(text) && !/Yokohama/i.test(text)) continue;
+      const sku = skuMatch[1].toUpperCase();
+      let best = "";
+      let bestArea = 0;
+      for (const img of el.querySelectorAll("img")) {
+        if (!isThumb(img)) continue;
+        const src = absUrl(img);
+        if (!src) continue;
+        const r = img.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (area > bestArea) {
+          bestArea = area;
+          best = src;
+        }
+      }
+      if (best) out[sku] = best;
+    }
+    return out;
+  }, isProductThumbJs());
+}
+
+async function screenshotSkuThumb(page, sku) {
+  const handle = await page.evaluateHandle(
+    ({ sku: want, checkSrc }) => {
+      const isThumb = new Function(`return ${checkSrc}`)();
+      const needles = [`SKU: ${want}`, `SKU:${want}`, want];
+      let bestImg = null;
+      let bestArea = 0;
+      for (const el of document.querySelectorAll("tr, div, li, article, section, td")) {
+        const text = String(el.innerText || "").replace(/\s+/g, " ").trim();
+        if (text.length < 8 || text.length > 1200) continue;
+        if (!needles.some((n) => text.includes(n))) continue;
+        if (!/\d{3}\s*\/\s*\d{2}\s*R/i.test(text) && !/Yokohama/i.test(text)) continue;
+        for (const img of el.querySelectorAll("img")) {
+          if (!isThumb(img)) continue;
+          const r = img.getBoundingClientRect();
+          const area = r.width * r.height;
+          if (area > bestArea) {
+            bestArea = area;
+            bestImg = img;
+          }
+        }
+      }
+      return bestImg;
+    },
+    { sku, checkSrc: isProductThumbJs() }
+  );
+  const element = handle.asElement();
+  if (!element) {
+    await handle.dispose().catch(() => {});
+    return null;
+  }
+  try {
+    await element.scrollIntoViewIfNeeded().catch(() => {});
+    return await element.screenshot({ type: "png", timeout: 5_000 });
+  } catch {
+    return null;
+  } finally {
+    await handle.dispose().catch(() => {});
+  }
+}
+
 function pictureFileName(brand, pattern) {
   const base = `${brand || ""}-${pattern || ""}`
     .toLowerCase()
@@ -773,42 +1011,6 @@ function pictureFileName(brand, pattern) {
     .replace(/^-|-$/g, "")
     .slice(0, 80);
   return `${base || "tyre"}.webp`;
-}
-
-async function screenshotLargestProductImage(page) {
-  const handle = await page.evaluateHandle(() => {
-    let best = null;
-    let bestScore = 0;
-    for (const img of document.querySelectorAll("img")) {
-      const src = img.currentSrc || img.src || "";
-      if (!src || src.startsWith("data:")) continue;
-      if (/icon|sprite|logo|brand|banner|header|blank|placeholder|1x1|prohibited|sale|avatar|favicon/i.test(src)) {
-        continue;
-      }
-      const w = img.naturalWidth || img.width || 0;
-      const h = img.naturalHeight || img.height || 0;
-      if (w < 80 || h < 80) continue;
-      const ratio = w / h;
-      if (ratio > 2.2 || ratio < 0.45) continue; // skip Yokohama wordmark bars
-      // Prefer near-square product shots over wide chrome.
-      const square = 1 - Math.min(Math.abs(1 - ratio), 1);
-      const score = w * h * (0.4 + 0.6 * square);
-      if (score > bestScore) {
-        bestScore = score;
-        best = img;
-      }
-    }
-    return best;
-  });
-  const el = handle.asElement();
-  if (!el) return null;
-  try {
-    return await el.screenshot({ type: "png", timeout: 5_000 });
-  } catch {
-    return null;
-  } finally {
-    await handle.dispose().catch(() => {});
-  }
 }
 
 /**
@@ -867,24 +1069,12 @@ async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, 
 
     if (sku) {
       try {
-        const anchor = page.getByText(new RegExp(`SKU:\\s*${sku}`, "i")).first();
-        if (await anchor.count()) {
-          const img = anchor
-            .locator("xpath=ancestor::tr[1]//img")
-            .or(anchor.locator("xpath=ancestor::div[contains(@class,'row') or contains(@class,'item')][1]//img"))
-            .first();
-          if (await img.count()) {
-            const shot = await img.screenshot({ type: "png", timeout: 5_000 });
-            if (shot) tryBuffers.push(shot);
-          }
-        }
+        const shot = await screenshotSkuThumb(page, sku);
+        if (shot) tryBuffers.push(shot);
       } catch {
         /* no on-screen image */
       }
     }
-
-    const largest = await screenshotLargestProductImage(page);
-    if (largest) tryBuffers.push(largest);
 
     let out = null;
     for (const buffer of tryBuffers) {
@@ -929,9 +1119,9 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log 
     if (!targets.has(key)) targets.set(key, { ...row, pattern });
   }
 
-  // Prefer on-screen / picture-view captures. API URLs often point at the Yokohama wordmark.
+  // Expand rows / picture view — DESCRIPTION thumbs are real tread shots (API often serves logos).
   const byKey = new Map();
-  log(`Photo pass: ${targets.size} pattern(s) (reject logos; need real tread shots)`);
+  log(`Photo pass: ${targets.size} pattern(s) (expand rows; reject logos)`);
 
   let i = 0;
   for (const row of targets.values()) {
@@ -941,9 +1131,17 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log 
     try {
       await searchSize(page, row.size, log);
       await preferPictureView(page, log);
+      const visible = await harvestVisibleProductImages(page);
+      for (const [sku, url] of Object.entries(visible || {})) {
+        const clean = normalizeImageUrl(url);
+        if (clean) imageBySku.set(String(sku).toUpperCase(), clean);
+      }
       const withUrl = {
         ...row,
-        image: row.sku ? imageBySku.get(String(row.sku).toUpperCase()) || row.image : row.image,
+        image:
+          (row.sku ? imageBySku.get(String(row.sku).toUpperCase()) : null) ||
+          (row.sku ? visible[String(row.sku).toUpperCase()] : null) ||
+          row.image,
       };
       const batch = await downloadLocalPictures({
         page,
