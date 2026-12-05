@@ -11676,12 +11676,72 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
     req.file.buffer = null;
     const parsed = tyrePricesLib.validateUpload(payload);
     let { rows, sources, scrapedOn } = parsed;
+
+    let picturesSaved = 0;
+    const pictureErrors = [];
+    const savePictures = async () => {
+      for (const pic of pictureBuffers) {
+        try {
+          await tyreImages.saveManual({
+            brand: pic.brand,
+            pattern: pic.pattern,
+            buffer: pic.buffer,
+            actor: nowActor(req),
+            now: nowIso(),
+          });
+          picturesSaved += 1;
+        } catch (err) {
+          pictureErrors.push(`${pic.brand} ${pic.pattern}: ${err.message || err}`);
+        }
+      }
+    };
+
+    // Pictures-only zip: add tread photos without replacing any supplier costs.
+    if (parsed.picturesOnly) {
+      if (!pictureBuffers.length) {
+        return res.status(400).json({ error: "That pictures-only zip has no image files inside." });
+      }
+      await savePictures();
+      return res.json({
+        picturesOnly: true,
+        rowCount: readTyrePriceRows().length,
+        scrapedOn: readTyrePriceState().scrapedOn || scrapedOn,
+        picturesSaved,
+        pictureErrors: pictureErrors.slice(0, 8),
+        changes: null,
+        email: { skipped: "Pictures only — prices unchanged" },
+      });
+    }
+
     if (parsed.merge) {
       const fresh = new Set(rows.map((r) => r.supplier).filter(Boolean));
       if (!fresh.size) {
         return res.status(400).json({ error: "Merge upload needs supplier names on each row." });
       }
       const oldRows = readTyrePriceRows();
+      // Guard: a thin merge (e.g. 2 Yokohama rows) must not replace a large existing supplier list.
+      const oldBySupplier = {};
+      for (const r of oldRows) {
+        if (!r?.supplier) continue;
+        oldBySupplier[r.supplier] = (oldBySupplier[r.supplier] || 0) + 1;
+      }
+      const newBySupplier = {};
+      for (const r of rows) {
+        if (!r?.supplier) continue;
+        newBySupplier[r.supplier] = (newBySupplier[r.supplier] || 0) + 1;
+      }
+      for (const supplier of fresh) {
+        const prev = oldBySupplier[supplier] || 0;
+        const next = newBySupplier[supplier] || 0;
+        if (prev >= 20 && next < prev * 0.5) {
+          return res.status(400).json({
+            error:
+              `That merge only has ${next} ${supplier} tyre${next === 1 ? "" : "s"}, ` +
+              `but the shop already has ${prev}. Re-scrape the full list before uploading, ` +
+              `or the thin file would wipe most ${supplier} prices.`,
+          });
+        }
+      }
       const state = readTyrePriceState();
       rows = [...oldRows.filter((r) => !fresh.has(r.supplier)), ...rows];
       sources = [
@@ -11718,22 +11778,7 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
         : "New supplier tyre prices were uploaded in Admin",
     });
 
-    let picturesSaved = 0;
-    const pictureErrors = [];
-    for (const pic of pictureBuffers) {
-      try {
-        await tyreImages.saveManual({
-          brand: pic.brand,
-          pattern: pic.pattern,
-          buffer: pic.buffer,
-          actor: nowActor(req),
-          now: nowIso(),
-        });
-        picturesSaved += 1;
-      } catch (err) {
-        pictureErrors.push(`${pic.brand} ${pic.pattern}: ${err.message || err}`);
-      }
-    }
+    await savePictures();
 
     res.json({
       rowCount: rows.length,

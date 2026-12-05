@@ -7,6 +7,8 @@ const {
   buildUploadPayload,
   parseSizeParts,
   compactSizeQuery,
+  filterRowsForSize,
+  harvestImagesFromJson,
 } = require("../data/yokohama-scrape");
 
 {
@@ -36,7 +38,6 @@ const {
 }
 
 {
-  // Messy whole-row blob (what the Angular grid sometimes returns)
   const row = convertYokohamaRow({
     sku: "",
     size: "",
@@ -109,13 +110,21 @@ const {
 }
 
 {
-  const { harvestImagesFromJson } = require("../data/yokohama-scrape");
   const map = new Map();
-  harvestImagesFromJson(
-    { Items: [{ SKU: "2055516ES", ImageUrl: "/content/es32.png" }] },
-    map
-  );
+  harvestImagesFromJson({ Items: [{ SKU: "2055516ES", ImageUrl: "/content/es32.png" }] }, map);
   assert.strictEqual(map.get("2055516ES"), "https://dealers.yokohama.co.nz/content/es32.png");
+}
+
+{
+  const kept = filterRowsForSize(
+    [
+      { sku: "A", size: "205/55R16", cost: "$1" },
+      { sku: "B", size: "215/70R16", cost: "$2" },
+    ],
+    "205/55R16"
+  );
+  assert.strictEqual(kept.length, 1);
+  assert.strictEqual(kept[0].sku, "A");
 }
 
 {
@@ -125,8 +134,35 @@ const {
     [{ brand: "Yokohama", pattern: "ES32", file: "yokohama-images\\yokohama-es32.webp" }]
   );
   assert.strictEqual(payload.merge, true);
+  assert.strictEqual(payload.picturesOnly, false);
   assert.strictEqual(payload.sources[0].supplier, "Yokohama");
   assert.strictEqual(payload.pictures[0].file, "yokohama-images/yokohama-es32.webp");
+}
+
+{
+  const photos = buildUploadPayload(
+    [{ supplier: "Yokohama", size: "205/55R16", brand: "Yokohama", cost_ex: 99 }],
+    "2026-12-06",
+    [{ brand: "Yokohama", pattern: "ES32", file: "yokohama-images/yokohama-es32.webp" }],
+    { picturesOnly: true }
+  );
+  assert.strictEqual(photos.picturesOnly, true);
+  assert.strictEqual(photos.merge, false);
+  assert.strictEqual(photos.rows.length, 0);
+  assert.strictEqual(photos.pictures.length, 1);
+}
+
+{
+  const { validateUpload } = require("../data/tyre-prices");
+  const ok = validateUpload({
+    picturesOnly: true,
+    scrapedOn: "2026-12-06",
+    rows: [],
+    pictures: [{ brand: "Yokohama", pattern: "ES32", file: "yokohama-images/yokohama-es32.webp" }],
+  });
+  assert.strictEqual(ok.picturesOnly, true);
+  assert.strictEqual(ok.rows.length, 0);
+  assert.strictEqual(ok.merge, false);
 }
 
 console.log("test-yokohama-scrape: ok");
