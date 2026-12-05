@@ -11612,16 +11612,51 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
     } catch {
       return res.status(400).json({ error: "That is not a price data file (expected tyre-price-data.json)." });
     }
-    const { rows, sources, scrapedOn } = tyrePricesLib.validateUpload(payload);
+    const parsed = tyrePricesLib.validateUpload(payload);
+    let { rows, sources, scrapedOn } = parsed;
     req.file.buffer = null;
+    if (parsed.merge) {
+      const fresh = new Set(rows.map((r) => r.supplier).filter(Boolean));
+      if (!fresh.size) {
+        return res.status(400).json({ error: "Merge upload needs supplier names on each row." });
+      }
+      const oldRows = readTyrePriceRows();
+      const state = readTyrePriceState();
+      rows = [...oldRows.filter((r) => !fresh.has(r.supplier)), ...rows];
+      sources = [
+        ...(state.sources || []).filter((s) => !fresh.has(s.supplier)),
+        ...sources,
+      ].sort((a, b) => String(a.supplier || "").localeCompare(String(b.supplier || "")));
+      const { rows: cleanRows, sources: cleanSources, scrapedOn: day } = tyrePricesLib.validateUpload({
+        rows,
+        sources,
+        scrapedOn,
+      });
+      rows = cleanRows;
+      sources = cleanSources;
+      scrapedOn = day;
+    } else {
+      // Guard: a partial file (e.g. Yokohama-only) must not wipe the full list.
+      const oldCount = readTyrePriceRows().length;
+      if (oldCount >= 200 && rows.length < oldCount * 0.5) {
+        return res.status(400).json({
+          error:
+            `That file only has ${rows.length} tyres, but the shop already has ${oldCount}. ` +
+            `Use a full tyre-price-data.json, or a merge upload (merge:true) that updates one supplier only. ` +
+            `Or press Refresh prices now to re-download Tyremax / Wing / Value / Blairs.`,
+        });
+      }
+    }
     const result = await applyNewTyreRows({
       rows,
       sources,
       scrapedOn,
       actor: nowActor(req),
-      intro: "New supplier tyre prices were uploaded in Admin",
+      intro: parsed.merge
+        ? "A merge tyre price upload was saved in Admin"
+        : "New supplier tyre prices were uploaded in Admin",
     });
-    res.json({ rowCount: rows.length, sources, scrapedOn, ...result });
+    res.json({ rowCount: rows.length, sources, scrapedOn, merged: Boolean(parsed.merge), ...result });
   } catch (err) {
     res.status(err.status || 400).json({ error: err.message });
   }

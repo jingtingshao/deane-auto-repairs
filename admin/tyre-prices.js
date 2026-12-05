@@ -322,7 +322,8 @@
         : res.email?.error
           ? ` Change email failed: ${res.email.error}.`
           : "";
-      showStatus(`Loaded ${res.rowCount.toLocaleString("en-NZ")} tyres.${changeText}${emailText} Check a few sizes, then publish to update the website.`);
+      const mergeText = res.merged ? " Merged into the existing supplier list." : "";
+      showStatus(`Loaded ${res.rowCount.toLocaleString("en-NZ")} tyres.${mergeText}${changeText}${emailText} Check a few sizes, then publish to update the website.`);
       await loadMeta();
       runSearch();
     } catch (err) {
