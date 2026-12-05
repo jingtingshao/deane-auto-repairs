@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Workshop PC only (New Zealand network): scrape Yokohama dealer costs + photos.
+ * Workshop PC only (New Zealand network): scrape Yokohama dealer costs.
  *
  * Setup (once):
  *   cd deane-auto-repairs
@@ -11,17 +11,16 @@
  *   YOKOHAMA_USERNAME=283279
  *   YOKOHAMA_PASSWORD=...
  *
- * Run:
+ * Run (prices only — restores the ~62 row list):
  *   node scripts/scrape-yokohama.js
  *   node scripts/scrape-yokohama.js 205/55R16 215/55R17
  *   node scripts/scrape-yokohama.js --headed
- *   node scripts/scrape-yokohama.js --headed --keep-open 205/55R16
- *   node scripts/scrape-yokohama.js --prices-only
  *
- * Then Admin → Tyre prices → Upload new price data → choose:
- *   exports/yokohama-tyre-upload.zip
- * (merge:true keeps Tyremax/Wing/Value/Blairs; Yokohama prices + photos update)
- * Then Publish.
+ * Photos later (optional, can break multi-size runs):
+ *   node scripts/scrape-yokohama.js --with-photos
+ *
+ * Then Admin → Tyre prices → Upload exports/yokohama-tyre-upload.zip → Publish.
+ * (merge:true keeps Tyremax/Wing/Value/Blairs; Yokohama prices update)
  */
 "use strict";
 
@@ -38,7 +37,7 @@ const {
 const args = process.argv.slice(2);
 const headed = args.includes("--headed");
 const keepOpen = args.includes("--keep-open");
-const pricesOnly = args.includes("--prices-only");
+const withPhotos = args.includes("--with-photos");
 const sizes = args.filter((a) => !a.startsWith("--"));
 const username = String(process.env.YOKOHAMA_USERNAME || process.env.YOKOHAMA_EMAIL || "").trim();
 const password = String(process.env.YOKOHAMA_PASSWORD || "");
@@ -52,11 +51,10 @@ if (!username || !password) {
   const started = Date.now();
   const outDir = path.join(__dirname, "..", "exports");
   fs.mkdirSync(outDir, { recursive: true });
-  // If you still see "(N with photos)" and only a JSON file (no zip), you are on old code — git pull / checkout the photo branch.
   console.log(
-    pricesOnly
-      ? "Yokohama scrape v4 — prices only (reset each size) + zip upload"
-      : "Yokohama scrape v4 — prices first, reset each size, then photos + zip upload"
+    withPhotos
+      ? "Yokohama scrape v5 — prices + photos (photos optional; can miss sizes)"
+      : "Yokohama scrape v5 — prices only (same path that got ~62 rows before photos)"
   );
   const sizeList = sizes.length ? sizes : DEFAULT_SIZES;
   const { rows, raw, apiSamples, pictures = [], lastError, sizesTried = sizeList } = await scrapeYokohama({
@@ -66,7 +64,7 @@ if (!username || !password) {
     headed,
     keepOpen,
     screenshotDir: outDir,
-    capturePhotos: !pricesOnly,
+    capturePhotos: withPhotos,
     log: (msg) => console.log(msg),
   });
   const scrapedOn = new Date().toISOString().slice(0, 10);
@@ -92,12 +90,11 @@ if (!username || !password) {
   }
   console.log(`Wrote ${outFile}`);
 
-  // A thin scrape must not overwrite a good zip — uploading it would wipe Yokohama in Admin.
   const tried = Array.isArray(sizesTried) ? sizesTried.length : sizeList.length;
   if (rows.length < 20 && tried >= 10) {
     console.error(
       `REFUSING zip: only ${rows.length} priced rows for ${tried} sizes. ` +
-        `Do not upload this — re-run until you get ~60+ rows (earlier full scrapes were ~62).`
+        `Do not upload this — re-run until you get ~60+ rows.`
     );
     console.log("Screenshots (if any) are in exports\\yokohama-*.png");
     process.exit(2);

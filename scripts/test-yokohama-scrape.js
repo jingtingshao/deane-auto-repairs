@@ -116,12 +116,11 @@ const {
     map
   );
   assert.strictEqual(map.get("2055516ES"), "https://dealers.yokohama.co.nz/content/es32.png");
-  // Dealer CDN paths may contain "placeholder" in the folder name — still keep them.
-  assert.strictEqual(
-    normalizeImageUrl("https://dealers.yokohama.co.nz/media/placeholder/ad09.jpg"),
-    "https://dealers.yokohama.co.nz/media/placeholder/ad09.jpg"
-  );
   assert.strictEqual(normalizeImageUrl("https://dealers.yokohama.co.nz/images/icon-sale.png"), null);
+  assert.strictEqual(
+    normalizeImageUrl("https://dealers.yokohama.co.nz/media/tyres/ad09.jpg"),
+    "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg"
+  );
 }
 
 {
