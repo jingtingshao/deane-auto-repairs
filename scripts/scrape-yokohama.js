@@ -69,13 +69,14 @@ if (!username || !password) {
     );
   }
   const sample = rows.find((r) => r.size === "205/55R16") || rows[0];
+  const withPhoto = rows.filter((r) => r.image).length;
   console.log(
-    `Yokohama: ${rows.length} priced rows from ${raw.length} raw lines in ${Math.round((Date.now() - started) / 1000)}s`
+    `Yokohama: ${rows.length} priced rows from ${raw.length} raw lines in ${Math.round((Date.now() - started) / 1000)}s (${withPhoto} with photos)`
   );
   if (lastError) console.log(`Last error: ${lastError}`);
   if (sample) {
     console.log(
-      `Sample: ${sample.size} ${sample.brand} ${sample.pattern} ${sample.load_speed || ""} cost $${sample.cost_ex} stock ${sample.stock}${sample.image ? " +photo" : ""}`
+      `Sample: ${sample.size} ${sample.brand} ${sample.pattern} ${sample.load_speed || ""} cost $${sample.cost_ex} stock ${sample.stock}${sample.image ? " +photo" : " (no photo)"}`
     );
   }
   console.log(`Wrote ${outFile}`);

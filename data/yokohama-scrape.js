@@ -374,16 +374,54 @@ async function revealAllCosts(page) {
 }
 
 async function readResultRows(page) {
+  // Lazy images often need a scroll before src resolves.
+  await page.evaluate(() => {
+    for (const img of document.querySelectorAll("img")) {
+      try {
+        img.scrollIntoView({ block: "nearest", inline: "nearest" });
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+  await page.waitForTimeout(400);
+
   return page.evaluate(() => {
     const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
-    /** Largest non-icon picture in a result row (portal shows tread photos in DESCRIPTION). */
+    const absUrl = (src) => {
+      if (!src || src.startsWith("data:")) return "";
+      try {
+        return new URL(src, location.href).href;
+      } catch {
+        return src;
+      }
+    };
+    const imgSrc = (img) => {
+      const srcset = String(img.getAttribute("srcset") || "")
+        .split(",")[0]
+        ?.trim()
+        .split(/\s+/)[0];
+      return (
+        img.currentSrc ||
+        img.getAttribute("data-src") ||
+        img.getAttribute("data-lazy-src") ||
+        img.getAttribute("data-original") ||
+        img.getAttribute("ng-src") ||
+        srcset ||
+        img.src ||
+        img.getAttribute("src") ||
+        ""
+      );
+    };
+    /** Largest non-icon picture under a result row. */
     const bestImage = (root) => {
+      if (!root) return "";
       let best = "";
       let bestArea = 0;
       for (const img of root.querySelectorAll("img")) {
-        const src = img.currentSrc || img.src || img.getAttribute("src") || "";
-        if (!src || src.startsWith("data:")) continue;
-        if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale/i.test(src)) continue;
+        const src = absUrl(imgSrc(img));
+        if (!src) continue;
+        if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale|avatar/i.test(src)) continue;
         const w = img.naturalWidth || Number(img.getAttribute("width")) || img.width || 0;
         const h = img.naturalHeight || Number(img.getAttribute("height")) || img.height || 0;
         const area = w * h;
@@ -392,13 +430,46 @@ async function readResultRows(page) {
           bestArea = area || 1;
         }
       }
-      if (!best) return "";
-      try {
-        return new URL(best, location.href).href;
-      } catch {
-        return best;
+      // CSS background-image fallback (some Angular cards).
+      if (!best) {
+        for (const el of [root, ...root.querySelectorAll("[style*='background']")]) {
+          const bg = String(getComputedStyle(el).backgroundImage || "");
+          const m = /url\(["']?(https?:[^"')]+)/i.exec(bg);
+          if (m && !/icon|sprite|logo|blank/i.test(m[1])) return m[1];
+        }
       }
+      return best;
     };
+    /** Prefer a container that mentions this SKU and also has a product photo. */
+    const imageForSku = (sku) => {
+      if (!sku) return "";
+      const needles = [`SKU: ${sku}`, `SKU:${sku}`, sku];
+      let bestEl = null;
+      let bestScore = Infinity;
+      for (const el of document.querySelectorAll("tr, td, div, li, article, section")) {
+        const text = norm(el.innerText);
+        if (text.length < 8 || text.length > 900) continue;
+        if (!needles.some((n) => text.includes(n))) continue;
+        // Must look like a product row, not the whole page chrome.
+        if (!/\d{3}\/\d{2}R/i.test(text) && !/Yokohama/i.test(text)) continue;
+        const hasImg = el.querySelector("img") ? 1 : 0;
+        const score = text.length - hasImg * 400;
+        if (score < bestScore) {
+          bestScore = score;
+          bestEl = el;
+        }
+      }
+      if (!bestEl) return "";
+      // Walk up a few parents if the tightest text node has no img.
+      let node = bestEl;
+      for (let i = 0; i < 6 && node; i++) {
+        const src = bestImage(node);
+        if (src) return src;
+        node = node.parentElement;
+      }
+      return "";
+    };
+
     const rows = [];
     const tables = [...document.querySelectorAll("table")];
     for (const table of tables) {
@@ -416,30 +487,33 @@ async function readResultRows(page) {
         if (!/\d/.test(sizeCell)) continue;
         const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(sizeCell);
         const sizeMatch = /(\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?|\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(sizeCell);
+        const sku = skuMatch ? skuMatch[1] : "";
         const descCell = cells[iDesc] || tr;
         rows.push({
-          sku: skuMatch ? skuMatch[1] : "",
+          sku,
           size: sizeMatch ? sizeMatch[1].replace(/\s+/g, "") : "",
           description: norm(cells[iDesc]?.innerText || ""),
           cost: norm(cells[iCost]?.innerText || ""),
           onHand: norm(cells[iHand]?.innerText || ""),
-          image: bestImage(descCell) || bestImage(tr),
+          image: bestImage(descCell) || bestImage(tr) || imageForSku(sku),
         });
       }
     }
-    // Angular grid fallback: find the smallest block per SKU that also shows a trade $.
+    // Angular / CSS-grid fallback: one entry per SKU (prefer blocks that include a photo).
     if (!rows.length) {
       const bySku = new Map();
-      const blocks = [...document.querySelectorAll("div, tr, li, article, section")];
+      const blocks = [...document.querySelectorAll("div, tr, li, article, section, td")];
       for (const block of blocks) {
         const text = norm(block.innerText);
-        if (!/SKU:/i.test(text) || text.length > 500) continue;
+        if (!/SKU:/i.test(text) || text.length > 900) continue;
         if (!/\$\s*\d/.test(text) && !/Get Cost/i.test(text)) continue;
         const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
         if (!skuMatch) continue;
         const sku = skuMatch[1];
+        const hasImg = block.querySelector("img") ? 1 : 0;
+        const score = text.length - hasImg * 400;
         const prev = bySku.get(sku);
-        if (prev && prev.text.length <= text.length) continue;
+        if (prev && prev.score <= score) continue;
         const sizeMatch = /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(text);
         let cost = "";
         for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
@@ -451,23 +525,27 @@ async function readResultRows(page) {
         }
         const stockMatch = /(\d+)\+\s*More\s+Available|(\d+)\s+More\s+Available|(\d+)\+(?!\d)/i.exec(text);
         const onHand = stockMatch ? stockMatch[0] : "";
-        // Prefer the Yokohama … description sentence only.
         const descMatch = /Yokohama\s+\d{3}\/\d{2}R\d{2}[^\n$]{0,80}/i.exec(text);
         bySku.set(sku, {
-          text,
+          score,
           row: {
             sku,
             size: sizeMatch ? sizeMatch[1] : "",
             description: descMatch ? norm(descMatch[0]) : text.slice(0, 180),
             cost,
             onHand,
-            image: bestImage(block),
+            image: bestImage(block) || imageForSku(sku),
           },
         });
       }
       for (const { row } of bySku.values()) {
         if (row.cost) rows.push(row);
       }
+    }
+
+    // Last pass: fill any missing pictures by SKU.
+    for (const row of rows) {
+      if (!row.image && row.sku) row.image = imageForSku(row.sku);
     }
     return rows;
   });
