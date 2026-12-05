@@ -7,6 +7,7 @@ const {
   buildUploadPayload,
   parseSizeParts,
   compactSizeQuery,
+  filterRowsForSize,
 } = require("../data/yokohama-scrape");
 
 {
@@ -18,7 +19,6 @@ const {
 }
 
 {
-  const { filterRowsForSize } = require("../data/yokohama-scrape");
   const kept = filterRowsForSize(
     [
       { sku: "2157016G033", size: "215/70R16", description: "Yokohama 215/70R16 G033", cost: "$290" },
@@ -46,10 +46,10 @@ const {
   assert.strictEqual(row.tyrewise_ex, 6.65);
   assert.strictEqual(row.load_speed, "91H");
   assert.ok(/^ES32/i.test(row.pattern), `pattern should start with ES32, got ${row.pattern}`);
+  assert.strictEqual(row.image, null);
 }
 
 {
-  // Messy whole-row blob (what the Angular grid sometimes returns)
   const row = convertYokohamaRow({
     sku: "",
     size: "",
@@ -88,63 +88,13 @@ const {
 }
 
 {
-  const withImg = convertYokohamaRow({
-    sku: "2154517AD09",
-    size: "215/45R17",
-    description: "Yokohama 215/45R17 91W AD09 R7903 (A7)",
-    cost: "$150.00",
-    onHand: "20+ More Available",
-    image: "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg",
-  });
-  assert.strictEqual(withImg.image, "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg");
-  assert.strictEqual(
-    convertYokohamaRow({
-      sku: "x",
-      size: "215/45R17",
-      description: "Yokohama 215/45R17 91W AD09",
-      cost: "$1",
-      onHand: "1",
-      image: "data:image/png;base64,xx",
-    }).image,
-    null
-  );
-  assert.strictEqual(
-    convertYokohamaRow({
-      sku: "x",
-      size: "215/45R17",
-      description: "Yokohama 215/45R17 91W AD09",
-      cost: "$1",
-      onHand: "1",
-      image: "/media/tyres/ad09.jpg",
-    }).image,
-    "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg"
-  );
-}
-
-{
-  const { harvestImagesFromJson, normalizeImageUrl } = require("../data/yokohama-scrape");
-  const map = new Map();
-  harvestImagesFromJson(
-    { Items: [{ SKU: "2055516ES", ImageUrl: "/content/es32.png" }] },
-    map
-  );
-  assert.strictEqual(map.get("2055516ES"), "https://dealers.yokohama.co.nz/content/es32.png");
-  assert.strictEqual(normalizeImageUrl("https://dealers.yokohama.co.nz/images/icon-sale.png"), null);
-  assert.strictEqual(
-    normalizeImageUrl("https://dealers.yokohama.co.nz/media/tyres/ad09.jpg"),
-    "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg"
-  );
-}
-
-{
   const payload = buildUploadPayload(
     [{ supplier: "Yokohama", size: "205/55R16", brand: "Yokohama", cost_ex: 99 }],
-    "2026-12-03",
-    [{ brand: "Yokohama", pattern: "ES32", file: "yokohama-images\\yokohama-es32.webp" }]
+    "2026-12-06"
   );
   assert.strictEqual(payload.merge, true);
   assert.strictEqual(payload.sources[0].supplier, "Yokohama");
-  assert.strictEqual(payload.pictures[0].file, "yokohama-images/yokohama-es32.webp");
+  assert.strictEqual(payload.sources[0].count, 1);
 }
 
 console.log("test-yokohama-scrape: ok");
