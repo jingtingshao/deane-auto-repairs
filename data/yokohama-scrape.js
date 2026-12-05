@@ -489,28 +489,38 @@ async function searchSize(page, size, log = () => {}) {
   log(`  results ok (Get Cost×${hasGetCost}, SKU×${hasSku})`);
 }
 
-async function revealAllCosts(page) {
-  // Re-query each pass — Angular rebuilds rows after each Get Cost click.
-  for (let pass = 0; pass < 8; pass++) {
-    const links = page.getByText(/^Get Cost/i);
-    const n = await links.count();
-    if (!n) break;
-    let clicked = 0;
-    for (let i = 0; i < n; i++) {
-      const link = links.nth(i);
-      if (!(await link.isVisible().catch(() => false))) continue;
-      try {
-        await link.click({ timeout: 5_000 });
-        clicked += 1;
-        await page.waitForTimeout(450);
-      } catch {
-        /* row refreshed */
-      }
+async function revealAllCosts(page, log = () => {}) {
+  // Always click the first remaining "Get Cost" — Angular rebuilds the list after each click,
+  // so indexing nth(i) from a stale count misses rows.
+  let clicked = 0;
+  for (let i = 0; i < 24; i++) {
+    const link = page.getByText(/Get Cost/i).first();
+    if (!(await link.count())) break;
+    if (!(await link.isVisible().catch(() => false))) break;
+    try {
+      await link.click({ timeout: 5_000 });
+      clicked += 1;
+      await page.waitForTimeout(500);
+    } catch {
+      break;
     }
-    if (!clicked) break;
-    await page.waitForTimeout(300);
   }
-  await page.waitForTimeout(600);
+  // Wait for at least one real $ cost (not Tyrewise 6.65) to appear.
+  try {
+    await page.waitForFunction(() => {
+      const t = String(document.body?.innerText || "");
+      for (const m of t.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
+        const n = Number(m[1]);
+        if (n > 0 && Math.abs(n - 6.65) > 0.001) return true;
+      }
+      return false;
+    }, { timeout: 12_000 });
+  } catch {
+    /* some sizes may only have Get Cost failures */
+  }
+  await page.waitForTimeout(400);
+  const left = await page.getByText(/Get Cost/i).count();
+  log(`  Get Cost clicked ×${clicked}, remaining ×${left}`);
 }
 
 async function readResultRows(page) {
@@ -678,7 +688,7 @@ async function scrapeYokohama({
       try {
         await searchSize(page, size, log);
         await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
-        await revealAllCosts(page);
+        await revealAllCosts(page, log);
         const allFound = await readResultRows(page);
         const found = filterRowsForSize(allFound, size);
         if (allFound.length && !found.length) {
@@ -691,7 +701,8 @@ async function scrapeYokohama({
           raw.push({ ...r, searched: size });
         }
         const pricedHere = found.filter((r) => convertYokohamaRow(r)).length;
-        log(`  ${found.length} raw / ${pricedHere} priced for ${size}`);
+        const sampleCost = found.map((r) => r.cost).filter(Boolean).slice(0, 3).join(" | ");
+        log(`  ${found.length} raw / ${pricedHere} priced for ${size}${sampleCost ? ` [${sampleCost}]` : ""}`);
         if (pricedHere) sizesOk += 1;
         else sizesEmpty += 1;
       } catch (err) {
