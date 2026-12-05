@@ -386,19 +386,123 @@ async function searchSize(page, size) {
   }
 }
 
-async function revealAllCosts(page) {
-  // Use getByText — do not mix text= engine into a CSS selector list.
-  const links = page.getByText(/Get Cost/i);
-  const n = await links.count();
-  for (let i = 0; i < n; i++) {
-    const link = links.nth(i);
-    if (!(await link.isVisible().catch(() => false))) continue;
-    try {
-      await link.click({ timeout: 5_000 });
-      await page.waitForTimeout(400);
-    } catch {
-      /* row may have refreshed */
+/** Count product-looking pictures (skip tiny icons). */
+async function countProductImages(page) {
+  return page.evaluate(() => {
+    let n = 0;
+    for (const img of document.querySelectorAll("img")) {
+      const src = img.currentSrc || img.src || img.getAttribute("data-src") || "";
+      if (!src || src.startsWith("data:")) continue;
+      if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale|avatar/i.test(src)) continue;
+      const w = img.naturalWidth || img.width || Number(img.getAttribute("width")) || 0;
+      const h = img.naturalHeight || img.height || Number(img.getAttribute("height")) || 0;
+      if (w && h && (w < 40 || h < 40)) continue;
+      n += 1;
     }
+    return n;
+  });
+}
+
+/**
+ * Portal has a compact list (no photos) and a detail/picture layout.
+ * Prefer the layout that shows tread photos in DESCRIPTION.
+ */
+async function preferPictureView(page, log = () => {}) {
+  let imgs = await countProductImages(page);
+  if (imgs >= 2) return imgs;
+
+  const tryClick = async (loc, label) => {
+    const n = await loc.count();
+    for (let i = 0; i < Math.min(n, 6); i++) {
+      const el = loc.nth(i);
+      if (!(await el.isVisible().catch(() => false))) continue;
+      try {
+        await el.click({ timeout: 3_000 });
+        await page.waitForTimeout(700);
+        imgs = await countProductImages(page);
+        if (imgs >= 2) {
+          log(`  switched to picture view via ${label} (${imgs} photos)`);
+          return true;
+        }
+      } catch {
+        /* try next */
+      }
+    }
+    return false;
+  };
+
+  // Title / aria-label toggles
+  if (
+    await tryClick(
+      page.locator(
+        'button[title*="Detail" i], button[title*="Image" i], button[title*="Picture" i], button[title*="Photo" i], button[title*="Card" i], button[title*="Grid" i], button[title*="Gallery" i], button[aria-label*="Detail" i], button[aria-label*="Image" i], button[aria-label*="Picture" i], button[aria-label*="Grid" i], a[title*="Detail" i], a[title*="Image" i], a[title*="Picture" i]'
+      ),
+      "title"
+    )
+  ) {
+    return imgs;
+  }
+
+  // Icon-only toolbar buttons near Search (list / detail view switches)
+  if (
+    await tryClick(
+      page.locator(
+        '[class*="view"] button:visible, [class*="View"] button:visible, [class*="toolbar"] button:visible, .btn-group button:visible, [role="toolbar"] button:visible'
+      ),
+      "toolbar"
+    )
+  ) {
+    return imgs;
+  }
+
+  // Last resort: click small icon buttons that are not Search/Clear/Add To Order
+  const iconBtns = page.locator("button:visible, a:visible, i:visible, span:visible").filter({
+    hasNotText: /Search|Clear|Add To Order|Get Cost|More Available|Tyre Search|Quick Size|SKU:|Yokohama|Log|Sign/i,
+  });
+  const iconCount = await iconBtns.count();
+  for (let i = 0; i < Math.min(iconCount, 12); i++) {
+    const el = iconBtns.nth(i);
+    const box = await el.boundingBox().catch(() => null);
+    if (!box || box.width > 48 || box.height > 48) continue;
+    // Prefer top toolbar (y small)
+    if (box.y > 220) continue;
+    try {
+      await el.click({ timeout: 2_000 });
+      await page.waitForTimeout(700);
+      imgs = await countProductImages(page);
+      if (imgs >= 2) {
+        log(`  switched to picture view via icon (${imgs} photos)`);
+        return imgs;
+      }
+    } catch {
+      /* next */
+    }
+  }
+
+  log(`  picture view not found (${imgs} product photos on screen)`);
+  return imgs;
+}
+
+async function revealAllCosts(page) {
+  // Re-query each time — Angular rebuilds rows after each Get Cost click.
+  for (let pass = 0; pass < 8; pass++) {
+    const links = page.getByText(/^Get Cost/i);
+    const n = await links.count();
+    if (!n) break;
+    let clicked = 0;
+    for (let i = 0; i < n; i++) {
+      const link = links.nth(i);
+      if (!(await link.isVisible().catch(() => false))) continue;
+      try {
+        await link.click({ timeout: 5_000 });
+        clicked += 1;
+        await page.waitForTimeout(450);
+      } catch {
+        /* row may have refreshed */
+      }
+    }
+    if (!clicked) break;
+    await page.waitForTimeout(300);
   }
   // Let late cost XHRs settle.
   await page.waitForTimeout(600);
@@ -658,6 +762,7 @@ async function scrapeYokohama({
       try {
         await searchSize(page, size);
         await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
+        await preferPictureView(page, log);
         await revealAllCosts(page);
         const found = await readResultRows(page);
         for (const r of found) {
