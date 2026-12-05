@@ -35,6 +35,13 @@ google-service-account.json
 
 # Local customer export PDFs (PII)
 exports/DAR-*.pdf
+# Local Yokohama scrape output (workshop PC)
+exports/yokohama-tyre-price-data.json
+exports/yokohama-tyre-upload.zip
+exports/yokohama-api-samples.json
+exports/yokohama-image-debug.json
+exports/yokohama-images/
+exports/yokohama-*.png
 
 # Local social media video work (large files)
 media/
