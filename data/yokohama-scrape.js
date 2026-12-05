@@ -198,63 +198,80 @@ function parseSizeParts(size) {
   return { width: m[1], profile: m[2], rim: m[3].replace(/\.0$/, "") };
 }
 
-async function clickExactButton(scope, label) {
+/**
+ * Click a Quick Size chip (205 / 55 / 16). These are often div/span tiles, not <button>.
+ * Prefer the nearest small visible node whose exact text is the label, under the Quick Size panel.
+ */
+async function clickQuickSizeChip(page, label) {
   const wanted = String(label);
-  // Prefer an exact-text button inside the Quick Size panel.
-  const btn = scope.getByRole("button", { name: wanted, exact: true }).first();
-  if (await btn.count()) {
-    await btn.click();
-    return true;
-  }
-  const any = scope.locator("button, a, div, span").filter({ hasText: new RegExp(`^\\s*${wanted.replace(".", "\\.")}\\s*$`) }).first();
-  if (await any.count()) {
-    await any.click();
-    return true;
-  }
-  return false;
+  const clicked = await page.evaluate((text) => {
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+    };
+    // Find a container that looks like the Quick Size modal.
+    const roots = [...document.querySelectorAll("div, section, form")].filter((el) => {
+      const t = norm(el.innerText);
+      return t.includes("Quick Size") && t.includes("Tyre Width") && t.includes("Add To Search") && visible(el);
+    });
+    // Prefer the smallest matching root (innermost panel).
+    roots.sort((a, b) => a.innerText.length - b.innerText.length);
+    const root = roots[0] || document.body;
+    const nodes = [...root.querySelectorAll("button, a, td, div, span, li, label")];
+    const candidates = nodes.filter((el) => {
+      if (!visible(el)) return false;
+      if (norm(el.textContent) !== text) return false;
+      // Ignore large wrappers that only contain the number among lots of other text —
+      // exact textContent match already excludes those.
+      const r = el.getBoundingClientRect();
+      return r.width <= 120 && r.height <= 80;
+    });
+    // Prefer leaf-most node (fewest descendants).
+    candidates.sort((a, b) => a.querySelectorAll("*").length - b.querySelectorAll("*").length);
+    const hit = candidates[0];
+    if (!hit) return { ok: false, rootText: norm(root.innerText).slice(0, 120) };
+    hit.click();
+    return { ok: true, tag: hit.tagName, className: String(hit.className || "").slice(0, 80) };
+  }, wanted);
+  return Boolean(clicked && clicked.ok);
 }
 
 /**
- * Yokohama search uses Quick Size picker buttons (not a text box):
+ * Yokohama search uses Quick Size picker chips (not a text box):
  * width → aspect → rim → Add To Search → Search.
  */
 async function fillSearchQuery(page, q) {
   const parts = parseSizeParts(q);
   if (!parts) throw new Error(`Cannot parse tyre size for Quick Size: ${q}`);
 
-  const quickBtn = page.getByRole("button", { name: /Quick Size/i }).or(page.getByText(/Quick Size/i));
+  const quickBtn = page.getByRole("button", { name: /Quick Size/i }).or(page.getByText(/Quick Size \(0-9 Only\)/i));
   await quickBtn.first().click({ timeout: 15_000 });
-  await page.getByText(/Quick Size \(0-9 Only\)|Tyre Width|Aspect Ratio|Rim Diameter/i).first().waitFor({
-    state: "visible",
-    timeout: 15_000,
-  });
-
-  // Scope clicks to the open modal when possible.
-  const modal = page.locator("text=Quick Size (0-9 Only)").locator("xpath=ancestor::*[self::div or self::section][1]");
-  const scope = (await modal.count()) ? modal : page;
+  await page.getByText(/Tyre Width/i).first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
 
   // Passenger / LT + Metric (defaults in the screenshot, click if needed).
-  const passenger = scope.getByText(/^Passenger\s*\/\s*LT$/i).first();
+  const passenger = page.getByText(/Passenger\s*\/\s*LT/i).first();
   if (await passenger.count()) await passenger.click().catch(() => {});
-  const metric = scope.getByText(/^Metric$/i).first();
+  const metric = page.getByText(/^Metric$/i).first();
   if (await metric.count()) await metric.click().catch(() => {});
 
-  if (!(await clickExactButton(scope, parts.width))) {
+  if (!(await clickQuickSizeChip(page, parts.width))) {
     throw new Error(`Quick Size: width ${parts.width} button not found`);
   }
-  await page.waitForTimeout(200);
-  if (!(await clickExactButton(scope, parts.profile))) {
+  await page.waitForTimeout(250);
+  if (!(await clickQuickSizeChip(page, parts.profile))) {
     throw new Error(`Quick Size: aspect ${parts.profile} button not found`);
   }
-  await page.waitForTimeout(200);
-  if (!(await clickExactButton(scope, parts.rim))) {
+  await page.waitForTimeout(250);
+  if (!(await clickQuickSizeChip(page, parts.rim))) {
     throw new Error(`Quick Size: rim ${parts.rim} button not found`);
   }
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(250);
 
-  const add = scope.getByRole("button", { name: /Add To Search/i }).or(scope.getByText(/Add To Search/i));
+  const add = page.getByRole("button", { name: /Add To Search/i }).or(page.getByText(/Add To Search/i));
   await add.first().click({ timeout: 10_000 });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(500);
 }
 
 async function searchSize(page, size) {
