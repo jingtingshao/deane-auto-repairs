@@ -168,15 +168,23 @@ async function loadPlaywright() {
 }
 
 async function openSearchTyres(page) {
+  // Always land on Product/Search — home /WebOrder has no Tyre Search box.
+  const onSearch = /\/WebOrder\/Product\/Search/i.test(page.url());
+  if (!onSearch) {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+    await page.waitForTimeout(600);
+  }
   const tab = page.getByRole("button", { name: /SEARCH TYRES/i }).or(page.getByText(/SEARCH TYRES/i));
   if (await tab.count()) {
-    await tab.first().click();
+    await tab.first().click().catch(() => {});
     await page.waitForTimeout(800);
-  } else {
+  }
+  if (!/\/WebOrder\/Product\/Search/i.test(page.url())) {
     await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+    await page.waitForTimeout(600);
   }
   await page
-    .getByText(/Quick Size|Common Searches|Manufacturer|Tyre Search|LOAD INDEX/i)
+    .getByText(/Quick Size|Common Searches|Manufacturer|Tyre Search|LOAD INDEX|Search/i)
     .first()
     .waitFor({ state: "visible", timeout: 30_000 })
     .catch(() => {});
@@ -326,35 +334,124 @@ function filterRowsForSize(rows, size) {
   });
 }
 
+/** Find the main Tyre Search text box (COSTAR Angular — often unlabelled). */
+async function findTyreSearchBox(page) {
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll("[data-yoko-search]")) el.removeAttribute("data-yoko-search");
+  });
+
+  const byLabel = page.getByLabel(/tyre\s*search|search\s*tyres|size/i);
+  if (await byLabel.count()) {
+    const el = byLabel.first();
+    if (await el.isVisible().catch(() => false)) return el;
+  }
+
+  const label = page.getByText(/^Tyre Search$/i).first();
+  if (await label.count()) {
+    for (const xp of [
+      "xpath=following::input[1]",
+      "xpath=../input[1]",
+      "xpath=..//input[1]",
+      "xpath=ancestor::*[1]//input[1]",
+      "xpath=ancestor::*[2]//input[1]",
+      "xpath=ancestor::*[3]//input[1]",
+    ]) {
+      const near = label.locator(xp);
+      if (await near.count()) {
+        const el = near.first();
+        if (await el.isVisible().catch(() => false)) return el;
+      }
+    }
+  }
+
+  // Mark the best DOM candidate, then return a Playwright locator.
+  const marked = await page.evaluate(() => {
+    const vis = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 40 && r.height > 12 && r.top < 420 && r.bottom > 0;
+    };
+    const isField = (el) => {
+      if (!el || !vis(el)) return false;
+      const tag = el.tagName;
+      if (tag === "TEXTAREA") return true;
+      if (tag === "INPUT") {
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        return !t || t === "text" || t === "search" || t === "tel" || t === "number";
+      }
+      return el.getAttribute("contenteditable") === "true";
+    };
+
+    const mark = (el) => {
+      el.setAttribute("data-yoko-search", "1");
+      return true;
+    };
+
+    const nodes = [...document.querySelectorAll("div, span, label, td, th, p, h1, h2, h3, h4")];
+    for (const node of nodes) {
+      const t = String(node.textContent || "").replace(/\s+/g, " ").trim();
+      if (!/^Tyre Search$/i.test(t) && !/^Tire Search$/i.test(t)) continue;
+      let root = node;
+      for (let i = 0; i < 6 && root; i++) {
+        const field =
+          root.querySelector("input:not([type=hidden]), textarea, [contenteditable='true']") ||
+          root.parentElement?.querySelector("input:not([type=hidden]), textarea");
+        if (isField(field)) return mark(field);
+        root = root.parentElement;
+      }
+    }
+
+    let best = null;
+    let bestW = 0;
+    for (const el of document.querySelectorAll("input:not([type=hidden]), textarea, [contenteditable='true']")) {
+      if (!isField(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > bestW) {
+        bestW = r.width;
+        best = el;
+      }
+    }
+    return best ? mark(best) : false;
+  });
+
+  if (marked) {
+    const loc = page.locator("[data-yoko-search='1']").first();
+    if (await loc.count()) return loc;
+  }
+  return null;
+}
+
 async function fillSearchQuery(page, q) {
   const compact = compactSizeQuery(q);
   if (!compact) throw new Error(`Cannot build Yokohama search text for: ${q}`);
 
+  // Close Quick Size modal if open.
   const closeQuick = page
     .locator("text=Quick Size (0-9 Only)")
-    .locator("xpath=ancestor::div[1]")
+    .locator("xpath=ancestor::*[contains(@class,'modal') or contains(@class,'dialog') or contains(@class,'popup')][1]")
     .getByText(/^×$|^x$/i);
   if (await closeQuick.count()) await closeQuick.first().click().catch(() => {});
   await page.keyboard.press("Escape").catch(() => {});
   await page.waitForTimeout(200);
 
-  let box = null;
-  const byLabel = page.getByLabel(/tyre search/i);
-  if (await byLabel.count()) box = byLabel.first();
+  const box = await findTyreSearchBox(page);
   if (!box) {
-    const label = page.getByText(/^Tyre Search$/i).first();
-    if (await label.count()) {
-      const near = label.locator("xpath=following::input[1]");
-      if (await near.count()) box = near.first();
-    }
+    const dump = await describeControls(page);
+    throw new Error(`Tyre Search input not found. Page controls: ${JSON.stringify(dump)}`);
   }
-  if (!box) throw new Error("Tyre Search input not found");
 
   await box.click({ timeout: 10_000 });
   await box.press(process.platform === "darwin" ? "Meta+A" : "Control+A").catch(() => {});
   await box.press("Backspace").catch(() => {});
-  await box.fill("");
-  await box.pressSequentially(compact, { delay: 40 });
+  try {
+    await box.fill("");
+  } catch {
+    /* contenteditable may not support fill */
+  }
+  try {
+    await box.pressSequentially(compact, { delay: 40 });
+  } catch {
+    await page.keyboard.type(compact, { delay: 40 });
+  }
   await page.waitForTimeout(200);
   return compact;
 }

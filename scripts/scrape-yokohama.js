@@ -43,7 +43,7 @@ if (!username || !password) {
   const started = Date.now();
   const outDir = path.join(__dirname, "..", "exports");
   fs.mkdirSync(outDir, { recursive: true });
-  console.log("Yokohama scrape clean-v1 — prices only (no photos)");
+  console.log("Yokohama scrape clean-v2 — prices only (find Tyre Search box)");
 
   const sizeList = sizes.length ? sizes : DEFAULT_SIZES;
   const { rows, raw, apiSamples, lastError, sizesTried = sizeList } = await scrapeYokohama({
