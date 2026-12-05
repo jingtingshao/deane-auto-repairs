@@ -121,8 +121,10 @@ function createStore({ indexFile, dir, readJsonArray, writeJsonArray, sharp }) {
 
   async function saveManual({ brand, pattern, buffer, actor, now }) {
     if (!sharp) throw Object.assign(new Error("Picture tools are not available on this server."), { status: 500 });
-    const key = modelKey(brand, pattern);
-    if (!brand || !pattern) throw Object.assign(new Error("Missing brand or pattern."), { status: 400 });
+    const brandClean = String(brand || "").trim();
+    const patternClean = nicePattern(pattern);
+    if (!brandClean || !patternClean) throw Object.assign(new Error("Missing brand or pattern."), { status: 400 });
+    const key = modelKey(brandClean, patternClean);
     let out;
     try {
       out = await toCardImage(sharp, buffer);
@@ -131,7 +133,16 @@ function createStore({ indexFile, dir, readJsonArray, writeJsonArray, sharp }) {
     }
     const file = fileName(key);
     fs.writeFileSync(path.join(dir, file), out);
-    return saveEntry({ key, brand, pattern, file, source: "manual", from: "", by: actor || "", updatedAt: now });
+    return saveEntry({
+      key,
+      brand: brandClean,
+      pattern: patternClean,
+      file,
+      source: "manual",
+      from: "",
+      by: actor || "",
+      updatedAt: now,
+    });
   }
 
   /** Forget a model's picture so the next download uses the supplier picture again. */
