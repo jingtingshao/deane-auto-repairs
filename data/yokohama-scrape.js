@@ -413,6 +413,8 @@ async function scrapeYokohama({
     if (headed && (keepOpen || lastError || !raw.length)) {
       log("Browser staying open 90s so you can look (or press Ctrl+C)…");
       await page.waitForTimeout(90_000);
+    } else if (headed) {
+      await page.waitForTimeout(1500);
     }
   } finally {
     await browser.close().catch(() => {});

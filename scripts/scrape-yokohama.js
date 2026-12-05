@@ -35,7 +35,7 @@ const {
 
 const args = process.argv.slice(2);
 const headed = args.includes("--headed");
-const keepOpen = args.includes("--keep-open") || headed;
+const keepOpen = args.includes("--keep-open");
 const sizes = args.filter((a) => !a.startsWith("--"));
 const username = String(process.env.YOKOHAMA_USERNAME || process.env.YOKOHAMA_EMAIL || "").trim();
 const password = String(process.env.YOKOHAMA_PASSWORD || "");
