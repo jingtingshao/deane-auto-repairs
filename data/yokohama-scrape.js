@@ -350,17 +350,41 @@ async function readResultRows(page) {
  * Scrape Yokohama dealer costs for the given sizes.
  * @returns {{ rows: object[], raw: object[], sizesTried: string[] }}
  */
-async function scrapeYokohama({ username, password, sizes = DEFAULT_SIZES, headed = false, log = () => {} }) {
+async function scrapeYokohama({
+  username,
+  password,
+  sizes = DEFAULT_SIZES,
+  headed = false,
+  keepOpen = false,
+  screenshotDir = null,
+  log = () => {},
+}) {
   if (!username || !password) throw new Error("Yokohama username/password required");
   const { chromium } = await loadPlaywright();
-  const browser = await chromium.launch({ headless: !headed });
+  const browser = await chromium.launch({
+    headless: !headed,
+    slowMo: headed ? 120 : 0,
+  });
   const context = await browser.newContext({
     userAgent:
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     locale: "en-NZ",
+    viewport: { width: 1400, height: 900 },
   });
   const page = await context.newPage();
   const apiSamples = [];
+  const snap = async (name) => {
+    if (!screenshotDir) return;
+    try {
+      const fs = require("fs");
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      const file = require("path").join(screenshotDir, `yokohama-${name}.png`);
+      await page.screenshot({ path: file, fullPage: true });
+      log(`  screenshot: ${file}`);
+    } catch (err) {
+      log(`  screenshot failed: ${err.message}`);
+    }
+  };
   page.on("response", async (res) => {
     try {
       const url = res.url();
@@ -377,13 +401,16 @@ async function scrapeYokohama({ username, password, sizes = DEFAULT_SIZES, heade
 
   const raw = [];
   const seen = new Set();
+  let lastError = null;
   try {
     log("Logging in to Yokohama dealers…");
     await ensureLoggedIn(page, { username, password });
+    await snap("after-login");
     for (const size of sizes) {
       log(`Search ${size}`);
       try {
         await searchSize(page, size);
+        await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
         await revealAllCosts(page);
         const found = await readResultRows(page);
         for (const r of found) {
@@ -394,11 +421,17 @@ async function scrapeYokohama({ username, password, sizes = DEFAULT_SIZES, heade
         }
         log(`  ${found.length} row(s)`);
       } catch (err) {
+        lastError = err;
         log(`  failed: ${err.message}`);
+        await snap(`fail-${size.replace(/[^\w]+/g, "-")}`);
       }
     }
+    if (headed && (keepOpen || lastError || !raw.length)) {
+      log("Browser staying open 90s so you can look (or press Ctrl+C)…");
+      await page.waitForTimeout(90_000);
+    }
   } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
   }
 
   const rows = [];
@@ -406,7 +439,7 @@ async function scrapeYokohama({ username, password, sizes = DEFAULT_SIZES, heade
     const row = convertYokohamaRow(r);
     if (row) rows.push(row);
   }
-  return { rows, raw, sizesTried: sizes, apiSamples };
+  return { rows, raw, sizesTried: sizes, apiSamples, lastError: lastError ? String(lastError.message || lastError) : null };
 }
 
 function buildUploadPayload(rows, scrapedOn = new Date().toISOString().slice(0, 10)) {

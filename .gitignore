@@ -38,6 +38,7 @@ exports/DAR-*.pdf
 # Local Yokohama scrape output (workshop PC)
 exports/yokohama-tyre-price-data.json
 exports/yokohama-api-samples.json
+exports/yokohama-*.png
 
 # Local social media video work (large files)
 media/
