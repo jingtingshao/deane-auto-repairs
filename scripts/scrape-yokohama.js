@@ -75,7 +75,7 @@ if (!username || !password) {
   if (lastError) console.log(`Last error: ${lastError}`);
   if (sample) {
     console.log(
-      `Sample: ${sample.size} ${sample.brand} ${sample.pattern} ${sample.load_speed || ""} cost $${sample.cost_ex} stock ${sample.stock}`
+      `Sample: ${sample.size} ${sample.brand} ${sample.pattern} ${sample.load_speed || ""} cost $${sample.cost_ex} stock ${sample.stock}${sample.image ? " +photo" : ""}`
     );
   }
   console.log(`Wrote ${outFile}`);
