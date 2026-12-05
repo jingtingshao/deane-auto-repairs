@@ -200,6 +200,7 @@ async function openSearchTyres(page) {
 async function ensureLoggedIn(page, { username, password }) {
   await page.goto(YOKOHAMA + "/WebOrder/", { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
   await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+  await page.waitForTimeout(800);
 
   const passwordBox = page.locator('input[type="password"]:visible').first();
   if (await passwordBox.count()) {
@@ -210,10 +211,12 @@ async function ensureLoggedIn(page, { username, password }) {
       'input[name="username"]:visible',
       'input[name="Account"]:visible',
       'input[name="account"]:visible',
+      'input[name="AccountNumber"]:visible',
       'input[id="Username"]:visible',
       'input[id="UserName"]:visible',
       'input[type="email"]:visible',
       'input[type="text"]:visible',
+      'input[type="number"]:visible',
     ];
     let userBox = null;
     for (const sel of userCandidates) {
@@ -235,21 +238,49 @@ async function ensureLoggedIn(page, { username, password }) {
       throw new Error(`Yokohama login form not found. Inputs: ${JSON.stringify(names)}`);
     }
 
+    await userBox.click({ timeout: 10_000 });
+    await userBox.fill("");
     await userBox.fill(String(username));
+    await passwordBox.click();
+    await passwordBox.fill("");
     await passwordBox.fill(String(password));
-    const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
+    const submit = page
+      .locator('button[type="submit"]:visible, input[type="submit"]:visible')
+      .or(page.getByRole("button", { name: /log\s*in|sign\s*in|submit/i }))
+      .first();
     if (await submit.count()) await submit.click();
-    else {
-      const textSubmit = page.getByRole("button", { name: /log|sign/i }).first();
-      if (await textSubmit.count()) await textSubmit.click();
-      else await passwordBox.press("Enter");
+    else await passwordBox.press("Enter");
+
+    // Portal is slow / Angular — wait for login to clear, not a fixed 1s.
+    try {
+      await Promise.race([
+        page.locator('input[type="password"]:visible').waitFor({ state: "hidden", timeout: 25_000 }),
+        page.getByText(/SEARCH TYRES|Tyre Search|Quick Size/i).first().waitFor({ state: "visible", timeout: 25_000 }),
+        page.waitForURL(/WebOrder/i, { timeout: 25_000 }),
+      ]);
+    } catch {
+      /* fall through to check below */
     }
-    await page.waitForLoadState("domcontentloaded");
-    await page.waitForTimeout(1000);
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await page.waitForTimeout(800);
   }
 
   if (await page.locator('input[type="password"]:visible').count()) {
-    throw new Error("Yokohama login failed — check YOKOHAMA_USERNAME / YOKOHAMA_PASSWORD");
+    const hint = await page.evaluate(() => {
+      const body = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 280);
+      const err =
+        [...document.querySelectorAll(".validation-summary-errors, .error, .alert, [class*='error'], [class*='Error']")]
+          .map((el) => (el.innerText || "").trim())
+          .filter(Boolean)[0] || "";
+      return { url: location.href, title: document.title, err, body };
+    });
+    const detail = hint.err || hint.body;
+    throw new Error(
+      `Yokohama login failed — check YOKOHAMA_USERNAME / YOKOHAMA_PASSWORD in .env` +
+        ` (page: ${hint.title || hint.url})` +
+        (detail ? ` — ${detail}` : "") +
+        `. Retry with: node scripts\\scrape-yokohama.js --headed --keep-open 205/55R16`
+    );
   }
 
   await openSearchTyres(page);
@@ -609,7 +640,18 @@ async function scrapeYokohama({
   let lastError = null;
   try {
     log("Logging in to Yokohama dealers…");
-    await ensureLoggedIn(page, { username, password });
+    try {
+      await ensureLoggedIn(page, { username, password });
+    } catch (err) {
+      lastError = err;
+      await snap("login-failed");
+      log(`  ${err.message}`);
+      if (headed || keepOpen) {
+        log("Browser staying open 90s so you can check the login page (or press Ctrl+C)…");
+        await page.waitForTimeout(90_000);
+      }
+      throw err;
+    }
     await snap("after-login");
     for (const size of sizes) {
       log(`Search ${size}`);
