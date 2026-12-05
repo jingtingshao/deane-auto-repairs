@@ -133,11 +133,64 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
 }
 
 /** Keep only absolute http(s) product picture URLs. */
-function normalizeImageUrl(url) {
-  const s = String(url || "").trim();
+function normalizeImageUrl(url, base = YOKOHAMA) {
+  let s = String(url || "").trim();
+  if (!s || s.startsWith("data:")) return null;
+  if (s.startsWith("//")) s = `https:${s}`;
+  if (s.startsWith("/")) {
+    try {
+      s = new URL(s, base).href;
+    } catch {
+      return null;
+    }
+  }
   if (!/^https?:\/\//i.test(s)) return null;
-  if (/icon|sprite|logo|blank|placeholder|1x1|data:/i.test(s)) return null;
+  if (/icon|sprite|logo|blank|placeholder|1x1|avatar|favicon/i.test(s)) return null;
   return s;
+}
+
+/** Pull SKU → image URL pairs out of dealer JSON responses. */
+function harvestImagesFromJson(value, into, base = YOKOHAMA) {
+  if (value == null) return;
+  if (typeof value === "string") {
+    try {
+      if (value.trim().startsWith("{") || value.trim().startsWith("[")) {
+        harvestImagesFromJson(JSON.parse(value), into, base);
+      }
+    } catch {
+      /* not JSON */
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) harvestImagesFromJson(item, into, base);
+    return;
+  }
+  if (typeof value !== "object") return;
+
+  const skuRaw =
+    value.SKU ?? value.Sku ?? value.sku ?? value.ProductCode ?? value.ItemCode ?? value.Code ?? value.ProductSku;
+  const imgRaw =
+    value.ImageUrl ??
+    value.ImageURL ??
+    value.imageUrl ??
+    value.PhotoUrl ??
+    value.PictureUrl ??
+    value.ThumbnailUrl ??
+    value.ThumbUrl ??
+    value.LargeImageUrl ??
+    value.ProductImageUrl ??
+    value.Image ??
+    value.image ??
+    value.Photo ??
+    value.Picture;
+  const sku = skuRaw != null ? String(skuRaw).trim() : "";
+  const image = normalizeImageUrl(imgRaw, base);
+  if (sku && image) into.set(sku.toUpperCase(), image);
+
+  for (const v of Object.values(value)) {
+    if (v && typeof v === "object") harvestImagesFromJson(v, into, base);
+  }
 }
 
 /** Turn a Yokohama description + size/sku into a normalised supplier row. */
@@ -713,6 +766,8 @@ async function scrapeYokohama({
   });
   const page = await context.newPage();
   const apiSamples = [];
+  const imageBySku = new Map();
+  const networkImages = [];
   const snap = async (name) => {
     if (!screenshotDir) return;
     try {
@@ -728,12 +783,19 @@ async function scrapeYokohama({
   page.on("response", async (res) => {
     try {
       const url = res.url();
-      if (!/cost|price|product/i.test(url)) return;
-      if (!/dealers\.yokohama\.co\.nz/i.test(url)) return;
-      const ct = res.headers()["content-type"] || "";
-      if (!/json|text|html/i.test(ct)) return;
+      if (!/dealers\.yokohama\.co\.nz|yokohama\.co\.nz/i.test(url)) return;
+      const ct = String(res.headers()["content-type"] || "");
+      if (/^image\//i.test(ct)) {
+        if (!/icon|sprite|logo|blank|1x1|favicon/i.test(url)) networkImages.push(url);
+        return;
+      }
+      if (!/json|javascript|text/i.test(ct) && !/product|search|tyre|item|catalog|cost|price/i.test(url)) return;
       const body = await res.text();
-      if (body && body.length < 20_000) apiSamples.push({ url, status: res.status(), body: body.slice(0, 4000) });
+      if (!body || body.length > 2_000_000) return;
+      harvestImagesFromJson(body, imageBySku);
+      if (body.length < 20_000 && /cost|price|product|image/i.test(url + body.slice(0, 200))) {
+        apiSamples.push({ url, status: res.status(), body: body.slice(0, 4000) });
+      }
     } catch {
       /* ignore */
     }
@@ -763,19 +825,46 @@ async function scrapeYokohama({
         await searchSize(page, size);
         await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
         await preferPictureView(page, log);
+        const pageImgs = await countProductImages(page);
+        log(`  page product imgs: ${pageImgs}; api image skus: ${imageBySku.size}`);
         await revealAllCosts(page);
         const found = await readResultRows(page);
         for (const r of found) {
+          if (!r.image && r.sku) {
+            const fromApi = imageBySku.get(String(r.sku).toUpperCase());
+            if (fromApi) r.image = fromApi;
+          }
           const key = `${r.sku}|${r.size}|${r.cost}`;
           if (seen.has(key)) continue;
           seen.add(key);
           raw.push({ ...r, searched: size });
         }
-        log(`  ${found.length} row(s)`);
+        const withImg = found.filter((r) => r.image).length;
+        log(`  ${found.length} row(s), ${withImg} with photos`);
       } catch (err) {
         lastError = err;
         log(`  failed: ${err.message}`);
         await snap(`fail-${size.replace(/[^\w]+/g, "-")}`);
+      }
+    }
+    if (screenshotDir) {
+      try {
+        const fs = require("fs");
+        const debugFile = require("path").join(screenshotDir, "yokohama-image-debug.json");
+        fs.writeFileSync(
+          debugFile,
+          JSON.stringify(
+            {
+              imageBySku: Object.fromEntries(imageBySku),
+              networkImages: networkImages.slice(0, 80),
+            },
+            null,
+            2
+          )
+        );
+        log(`  image debug: ${debugFile}`);
+      } catch {
+        /* ignore */
       }
     }
     if (headed && (keepOpen || lastError || !raw.length)) {
@@ -793,7 +882,14 @@ async function scrapeYokohama({
     const row = convertYokohamaRow(r);
     if (row) rows.push(row);
   }
-  return { rows, raw, sizesTried: sizes, apiSamples, lastError: lastError ? String(lastError.message || lastError) : null };
+  return {
+    rows,
+    raw,
+    sizesTried: sizes,
+    apiSamples,
+    imageBySku: Object.fromEntries(imageBySku),
+    lastError: lastError ? String(lastError.message || lastError) : null,
+  };
 }
 
 function buildUploadPayload(rows, scrapedOn = new Date().toISOString().slice(0, 10)) {
@@ -813,6 +909,7 @@ module.exports = {
   compactSizeQuery,
   convertYokohamaRow,
   normalizeImageUrl,
+  harvestImagesFromJson,
   scrapeYokohama,
   buildUploadPayload,
 };

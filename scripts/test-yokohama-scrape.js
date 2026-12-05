@@ -95,6 +95,27 @@ const {
     }).image,
     null
   );
+  assert.strictEqual(
+    convertYokohamaRow({
+      sku: "x",
+      size: "215/45R17",
+      description: "Yokohama 215/45R17 91W AD09",
+      cost: "$1",
+      onHand: "1",
+      image: "/media/tyres/ad09.jpg",
+    }).image,
+    "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg"
+  );
+}
+
+{
+  const { harvestImagesFromJson } = require("../data/yokohama-scrape");
+  const map = new Map();
+  harvestImagesFromJson(
+    { Items: [{ SKU: "2055516ES", ImageUrl: "/content/es32.png" }] },
+    map
+  );
+  assert.strictEqual(map.get("2055516ES"), "https://dealers.yokohama.co.nz/content/es32.png");
 }
 
 {
