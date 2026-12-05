@@ -188,7 +188,7 @@ async function describeControls(page) {
   });
 }
 
-/** Parse "205/55R16" (or "205/55R16C") into width / profile / rim for Quick Size. */
+/** Parse "205/55R16" (or "205/55R16C") into width / profile / rim. */
 function parseSizeParts(size) {
   const m = String(size || "")
     .toUpperCase()
@@ -198,86 +198,53 @@ function parseSizeParts(size) {
   return { width: m[1], profile: m[2], rim: m[3].replace(/\.0$/, "") };
 }
 
-/**
- * Click a Quick Size chip (205 / 55 / 16). These are often div/span tiles, not <button>.
- * Prefer the nearest small visible node whose exact text is the label, under the Quick Size panel.
- */
-async function clickQuickSizeChip(page, label) {
-  const wanted = String(label);
-  const clicked = await page.evaluate((text) => {
-    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
-    const visible = (el) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
-    };
-    // Find a container that looks like the Quick Size modal.
-    const roots = [...document.querySelectorAll("div, section, form")].filter((el) => {
-      const t = norm(el.innerText);
-      return t.includes("Quick Size") && t.includes("Tyre Width") && t.includes("Add To Search") && visible(el);
-    });
-    // Prefer the smallest matching root (innermost panel).
-    roots.sort((a, b) => a.innerText.length - b.innerText.length);
-    const root = roots[0] || document.body;
-    const nodes = [...root.querySelectorAll("button, a, td, div, span, li, label")];
-    const candidates = nodes.filter((el) => {
-      if (!visible(el)) return false;
-      if (norm(el.textContent) !== text) return false;
-      // Ignore large wrappers that only contain the number among lots of other text —
-      // exact textContent match already excludes those.
-      const r = el.getBoundingClientRect();
-      return r.width <= 120 && r.height <= 80;
-    });
-    // Prefer leaf-most node (fewest descendants).
-    candidates.sort((a, b) => a.querySelectorAll("*").length - b.querySelectorAll("*").length);
-    const hit = candidates[0];
-    if (!hit) return { ok: false, rootText: norm(root.innerText).slice(0, 120) };
-    hit.click();
-    return { ok: true, tag: hit.tagName, className: String(hit.className || "").slice(0, 80) };
-  }, wanted);
-  return Boolean(clicked && clicked.ok);
+/** Portal main search accepts compact size like 2055516 (see example "Yokohama 2056515 ES32"). */
+function compactSizeQuery(size) {
+  const parts = parseSizeParts(size);
+  if (!parts) return String(size || "").replace(/[^\d]/g, "");
+  return `${parts.width}${parts.profile}${parts.rim.replace(".", "")}`;
 }
 
 /**
- * Yokohama search uses Quick Size picker chips (not a text box):
- * width → aspect → rim → Add To Search → Search.
+ * Fill the main Tyre Search box (white input under "Tyre Search"), then the caller clicks Search.
+ * Example value: 2055516 for 205/55R16.
  */
 async function fillSearchQuery(page, q) {
-  const parts = parseSizeParts(q);
-  if (!parts) throw new Error(`Cannot parse tyre size for Quick Size: ${q}`);
+  const compact = compactSizeQuery(q);
+  if (!compact) throw new Error(`Cannot build Yokohama search text for: ${q}`);
 
-  const quickBtn = page.getByRole("button", { name: /Quick Size/i }).or(page.getByText(/Quick Size \(0-9 Only\)/i));
-  await quickBtn.first().click({ timeout: 15_000 });
-  await page.getByText(/Tyre Width/i).first().waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForTimeout(400);
+  // Close Quick Size modal if a previous attempt left it open.
+  const closeQuick = page.locator('text=Quick Size (0-9 Only)').locator("xpath=ancestor::div[1]").getByText(/^×$|^x$/i);
+  if (await closeQuick.count()) await closeQuick.first().click().catch(() => {});
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(200);
 
-  // Passenger / LT + Metric (defaults in the screenshot, click if needed).
-  const passenger = page.getByText(/Passenger\s*\/\s*LT/i).first();
-  if (await passenger.count()) await passenger.click().catch(() => {});
-  const metric = page.getByText(/^Metric$/i).first();
-  if (await metric.count()) await metric.click().catch(() => {});
+  const byLabel = page.getByLabel(/tyre search/i);
+  const visibleInputs = page.locator('input[type="text"]:visible, input:not([type]):visible, input[type="search"]:visible');
+  let box = null;
+  if (await byLabel.count()) box = byLabel.first();
+  else if (await visibleInputs.count()) box = visibleInputs.first();
 
-  if (!(await clickQuickSizeChip(page, parts.width))) {
-    throw new Error(`Quick Size: width ${parts.width} button not found`);
+  if (!box) {
+    // Angular may use a contenteditable / custom control; click near the Tyre Search label.
+    const label = page.getByText(/^Tyre Search$/i).first();
+    if (await label.count()) {
+      const boxNear = label.locator("xpath=following::input[1]");
+      if (await boxNear.count()) box = boxNear;
+    }
   }
-  await page.waitForTimeout(250);
-  if (!(await clickQuickSizeChip(page, parts.profile))) {
-    throw new Error(`Quick Size: aspect ${parts.profile} button not found`);
-  }
-  await page.waitForTimeout(250);
-  if (!(await clickQuickSizeChip(page, parts.rim))) {
-    throw new Error(`Quick Size: rim ${parts.rim} button not found`);
-  }
-  await page.waitForTimeout(250);
+  if (!box) throw new Error("Tyre Search input not found");
 
-  const add = page.getByRole("button", { name: /Add To Search/i }).or(page.getByText(/Add To Search/i));
-  await add.first().click({ timeout: 10_000 });
-  await page.waitForTimeout(500);
+  await box.click({ timeout: 10_000 });
+  await box.fill("");
+  await box.fill(compact);
+  await page.waitForTimeout(200);
 }
 
 async function searchSize(page, size) {
   const q = String(size).trim();
   await openSearchTyres(page);
-  await page.getByText(/Quick Size/i).first().waitFor({ state: "visible", timeout: 30_000 });
+  await page.getByText(/Tyre Search|Quick Size|Search/i).first().waitFor({ state: "visible", timeout: 30_000 });
 
   await fillSearchQuery(page, q);
 
@@ -290,7 +257,7 @@ async function searchSize(page, size) {
   const hasSku = await page.getByText(/SKU:/i).count();
   if (!hasGetCost && !hasSku) {
     const dump = await describeControls(page);
-    throw new Error(`No search results for ${q}. Page controls: ${JSON.stringify(dump)}`);
+    throw new Error(`No search results for ${q} (tried ${compactSizeQuery(q)}). Page controls: ${JSON.stringify(dump)}`);
   }
 }
 
@@ -473,6 +440,7 @@ module.exports = {
   SEARCH_URL,
   DEFAULT_SIZES,
   parseSizeParts,
+  compactSizeQuery,
   convertYokohamaRow,
   scrapeYokohama,
   buildUploadPayload,
