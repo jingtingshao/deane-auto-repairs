@@ -188,75 +188,87 @@ async function describeControls(page) {
   });
 }
 
-async function fillSearchQuery(page, q) {
-  // Try common control shapes used by WebOrder search pages.
-  const tries = [
-    async () => {
-      const quick = page.getByRole("button", { name: /Quick Size/i });
-      if (await quick.count()) await quick.first().click().catch(() => {});
-    },
-    async () => {
-      const byLabel = page.getByLabel(/tyre search|search|size/i);
-      if (await byLabel.count()) {
-        await byLabel.first().fill(q);
-        return true;
-      }
-      return false;
-    },
-    async () => {
-      const combo = page.getByRole("combobox");
-      if (await combo.count()) {
-        await combo.first().click();
-        await combo.first().fill(q);
-        return true;
-      }
-      return false;
-    },
-    async () => {
-      const box = page.locator("input:visible, textarea:visible, [contenteditable='true']:visible").first();
-      if (!(await box.count())) return false;
-      const editable = await box.evaluate((el) => el.getAttribute("contenteditable") === "true");
-      if (editable) {
-        await box.click();
-        await page.keyboard.press("Control+A");
-        await page.keyboard.type(q);
-      } else {
-        await box.fill(q);
-      }
-      return true;
-    },
-    async () => {
-      // Last resort: focus whatever looks like the main search and type.
-      await page.mouse.click(400, 220);
-      await page.keyboard.press("Control+A");
-      await page.keyboard.type(q);
-      return true;
-    },
-  ];
+/** Parse "205/55R16" (or "205/55R16C") into width / profile / rim for Quick Size. */
+function parseSizeParts(size) {
+  const m = String(size || "")
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .match(/^(\d{3})\/(\d{2})R(\d{2}(?:\.5)?)C?$/);
+  if (!m) return null;
+  return { width: m[1], profile: m[2], rim: m[3].replace(/\.0$/, "") };
+}
 
-  // Always try Quick Size first (matches the portal UI).
-  await tries[0]();
-  for (const step of tries.slice(1)) {
-    if (await step()) return;
+async function clickExactButton(scope, label) {
+  const wanted = String(label);
+  // Prefer an exact-text button inside the Quick Size panel.
+  const btn = scope.getByRole("button", { name: wanted, exact: true }).first();
+  if (await btn.count()) {
+    await btn.click();
+    return true;
   }
+  const any = scope.locator("button, a, div, span").filter({ hasText: new RegExp(`^\\s*${wanted.replace(".", "\\.")}\\s*$`) }).first();
+  if (await any.count()) {
+    await any.click();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Yokohama search uses Quick Size picker buttons (not a text box):
+ * width → aspect → rim → Add To Search → Search.
+ */
+async function fillSearchQuery(page, q) {
+  const parts = parseSizeParts(q);
+  if (!parts) throw new Error(`Cannot parse tyre size for Quick Size: ${q}`);
+
+  const quickBtn = page.getByRole("button", { name: /Quick Size/i }).or(page.getByText(/Quick Size/i));
+  await quickBtn.first().click({ timeout: 15_000 });
+  await page.getByText(/Quick Size \(0-9 Only\)|Tyre Width|Aspect Ratio|Rim Diameter/i).first().waitFor({
+    state: "visible",
+    timeout: 15_000,
+  });
+
+  // Scope clicks to the open modal when possible.
+  const modal = page.locator("text=Quick Size (0-9 Only)").locator("xpath=ancestor::*[self::div or self::section][1]");
+  const scope = (await modal.count()) ? modal : page;
+
+  // Passenger / LT + Metric (defaults in the screenshot, click if needed).
+  const passenger = scope.getByText(/^Passenger\s*\/\s*LT$/i).first();
+  if (await passenger.count()) await passenger.click().catch(() => {});
+  const metric = scope.getByText(/^Metric$/i).first();
+  if (await metric.count()) await metric.click().catch(() => {});
+
+  if (!(await clickExactButton(scope, parts.width))) {
+    throw new Error(`Quick Size: width ${parts.width} button not found`);
+  }
+  await page.waitForTimeout(200);
+  if (!(await clickExactButton(scope, parts.profile))) {
+    throw new Error(`Quick Size: aspect ${parts.profile} button not found`);
+  }
+  await page.waitForTimeout(200);
+  if (!(await clickExactButton(scope, parts.rim))) {
+    throw new Error(`Quick Size: rim ${parts.rim} button not found`);
+  }
+  await page.waitForTimeout(200);
+
+  const add = scope.getByRole("button", { name: /Add To Search/i }).or(scope.getByText(/Add To Search/i));
+  await add.first().click({ timeout: 10_000 });
+  await page.waitForTimeout(400);
 }
 
 async function searchSize(page, size) {
   const q = String(size).trim();
   await openSearchTyres(page);
-  await page.getByRole("button", { name: /^Search$/i }).or(page.getByText(/^Search$/i)).first().waitFor({
-    state: "visible",
-    timeout: 30_000,
-  }).catch(() => {});
+  await page.getByText(/Quick Size/i).first().waitFor({ state: "visible", timeout: 30_000 });
 
   await fillSearchQuery(page, q);
 
   const searchBtn = page.getByRole("button", { name: /^Search$/i }).or(page.locator('input[value="Search"]')).first();
   if (await searchBtn.count()) await searchBtn.click();
   else await page.keyboard.press("Enter");
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(1500);
 
-  // If nothing useful appeared, throw with a control dump for the next fix.
   const hasGetCost = await page.getByText(/Get Cost/i).count();
   const hasSku = await page.getByText(/SKU:/i).count();
   if (!hasGetCost && !hasSku) {
@@ -410,6 +422,7 @@ module.exports = {
   YOKOHAMA,
   SEARCH_URL,
   DEFAULT_SIZES,
+  parseSizeParts,
   convertYokohamaRow,
   scrapeYokohama,
   buildUploadPayload,

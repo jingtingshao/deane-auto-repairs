@@ -2,7 +2,13 @@
 "use strict";
 
 const assert = require("assert");
-const { convertYokohamaRow, buildUploadPayload } = require("../data/yokohama-scrape");
+const { convertYokohamaRow, buildUploadPayload, parseSizeParts } = require("../data/yokohama-scrape");
+
+{
+  assert.deepStrictEqual(parseSizeParts("205/55R16"), { width: "205", profile: "55", rim: "16" });
+  assert.deepStrictEqual(parseSizeParts("225/65R17"), { width: "225", profile: "65", rim: "17" });
+  assert.strictEqual(parseSizeParts("bad"), null);
+}
 
 {
   const row = convertYokohamaRow({
