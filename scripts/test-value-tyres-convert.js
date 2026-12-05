@@ -2,7 +2,16 @@
 "use strict";
 
 const assert = require("assert");
-const { convertValueTyres } = require("../data/tyre-suppliers");
+const { convertValueTyres, valueTyresListUrl } = require("../data/tyre-suppliers");
+
+{
+  const url = valueTyresListUrl(3);
+  assert.ok(url.includes("page=3"), url);
+  assert.ok(url.includes("isSpecial=false"), url);
+  assert.ok(url.includes("isSales=false"), url);
+  assert.ok(url.includes("isClearance=undefined"), url);
+  assert.ok(url.includes("sort=recommended"), url);
+}
 
 {
   // Unknown portal type must still convert (previously dropped → ~13 rows left).

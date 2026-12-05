@@ -312,6 +312,15 @@ function valueTyresCategory(typ) {
   return "Car & 4WD";
 }
 
+/** Match EasyOrder /tyres/all list query (portal app.js). isClearance=undefined is intentional. */
+function valueTyresListUrl(page) {
+  return (
+    `${VALUE}/api/portal/products/list?page=${page}` +
+    `&type=&brand=&sort=recommended&application=&tyreSize=` +
+    `&isSpecial=false&isSales=false&sales=&isClearance=undefined&priceLabel=&promoName=`
+  );
+}
+
 async function fetchValueTyres({ email: code, password }) {
   const s = createSession();
   const loginPage = await (await s.request(`${VALUE}/login`)).text();
@@ -323,24 +332,22 @@ async function fetchValueTyres({ email: code, password }) {
     body: formBody([["_token", token], ["accredo_code", code], ["password", password], ["remember", "on"]]),
   });
   const rows = [];
-  // Do not filter isSpecial/isSales/isClearance — those flags were returning a tiny subset (~13).
-  for (let page = 1, last = 1; page <= last && page < 400; page++) {
+  // Portal UI loads pages until data[] is empty — do not stop on missing/wrong last_page
+  // (that left only the first page, ~13 convertible tyres).
+  for (let page = 1; page < 400; page++) {
     const xsrf = s.cookie("XSRF-TOKEN");
-    const res = await s.request(
-      `${VALUE}/api/portal/products/list?page=${page}&type=&brand=&sort=recommended&application=&tyreSize=&sales=&priceLabel=&promoName=`,
-      {
-        headers: {
-          Accept: "application/json",
-          "X-Requested-With": "XMLHttpRequest",
-          Referer: `${VALUE}/tyres/all`,
-          ...(xsrf ? { "X-XSRF-TOKEN": decodeURIComponent(xsrf) } : {}),
-        },
-      }
-    );
+    const res = await s.request(valueTyresListUrl(page), {
+      headers: {
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Referer: `${VALUE}/tyres/all`,
+        ...(xsrf ? { "X-XSRF-TOKEN": decodeURIComponent(xsrf) } : {}),
+      },
+    });
     if (res.status === 401 || res.status === 419) throw new Error("Value Tyres login failed");
     const j = await readJson(res, "Value Tyres");
-    last = j.meta?.last_page || j.last_page || 1;
     const chunk = j.data || j.products || [];
+    if (!chunk.length) break;
     for (const n of chunk) {
       rows.push([
         n.id, n.product_code, n.description, n.brand?.name, n.sub_brand, n.pattern, n.type, n.direction?.name,
@@ -348,10 +355,13 @@ async function fetchValueTyres({ email: code, password }) {
         n.hscode?.price, n.discontinued, n.promotion_name, n.decibel_rating, n.image_url || "",
       ]);
     }
-    if (!chunk.length && page === 1) break;
     await sleep(PAGE_DELAY_MS);
   }
   if (!rows.some((r) => Number(r[8]) > 0)) throw new Error("Value Tyres login failed: no trade prices returned");
+  // A single page is ~12–24 items; fewer than 50 means pagination almost certainly stopped early.
+  if (rows.length < 50) {
+    throw new Error(`Value Tyres: only ${rows.length} products returned (expected a full catalogue)`);
+  }
   return { rows };
 }
 
@@ -524,4 +534,5 @@ module.exports = {
   convertWing,
   convertValueTyres,
   convertBlairs,
+  valueTyresListUrl,
 };
