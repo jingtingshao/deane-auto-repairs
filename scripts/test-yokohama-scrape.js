@@ -109,13 +109,19 @@ const {
 }
 
 {
-  const { harvestImagesFromJson } = require("../data/yokohama-scrape");
+  const { harvestImagesFromJson, normalizeImageUrl } = require("../data/yokohama-scrape");
   const map = new Map();
   harvestImagesFromJson(
     { Items: [{ SKU: "2055516ES", ImageUrl: "/content/es32.png" }] },
     map
   );
   assert.strictEqual(map.get("2055516ES"), "https://dealers.yokohama.co.nz/content/es32.png");
+  // Dealer CDN paths may contain "placeholder" in the folder name — still keep them.
+  assert.strictEqual(
+    normalizeImageUrl("https://dealers.yokohama.co.nz/media/placeholder/ad09.jpg"),
+    "https://dealers.yokohama.co.nz/media/placeholder/ad09.jpg"
+  );
+  assert.strictEqual(normalizeImageUrl("https://dealers.yokohama.co.nz/images/icon-sale.png"), null);
 }
 
 {
