@@ -412,46 +412,98 @@ async function fillSearchQuery(page, q) {
   await page.keyboard.press("Escape").catch(() => {});
   await page.waitForTimeout(200);
 
-  const byLabel = page.getByLabel(/tyre search/i);
-  const visibleInputs = page.locator('input[type="text"]:visible, input:not([type]):visible, input[type="search"]:visible');
+  // Prefer the box next to "Tyre Search" — never the first random visible input.
   let box = null;
+  const byLabel = page.getByLabel(/tyre search/i);
   if (await byLabel.count()) box = byLabel.first();
-  else if (await visibleInputs.count()) box = visibleInputs.first();
-
   if (!box) {
-    // Angular may use a contenteditable / custom control; click near the Tyre Search label.
     const label = page.getByText(/^Tyre Search$/i).first();
     if (await label.count()) {
       const boxNear = label.locator("xpath=following::input[1]");
-      if (await boxNear.count()) box = boxNear;
+      if (await boxNear.count()) box = boxNear.first();
     }
+  }
+  if (!box) {
+    const named = page.locator(
+      'input[placeholder*="Search" i]:visible, input[name*="search" i]:visible, input[id*="search" i]:visible'
+    );
+    if (await named.count()) box = named.first();
   }
   if (!box) throw new Error("Tyre Search input not found");
 
   await box.click({ timeout: 10_000 });
+  await box.press(process.platform === "darwin" ? "Meta+A" : "Control+A").catch(() => {});
+  await box.press("Backspace").catch(() => {});
   await box.fill("");
-  await box.fill(compact);
+  await box.pressSequentially(compact, { delay: 40 });
   await page.waitForTimeout(200);
+  const typed = String((await box.inputValue().catch(() => "")) || "").replace(/\s+/g, "");
+  if (typed !== compact) {
+    await box.fill(compact);
+    await box.dispatchEvent("input").catch(() => {});
+    await box.dispatchEvent("change").catch(() => {});
+  }
+  return compact;
 }
 
-async function searchSize(page, size) {
+/** Drop leftover SKUs from the previous size / order history sidebar. */
+function filterRowsForSize(rows, size) {
+  const want = String(size || "").replace(/\s+/g, "").toUpperCase();
+  const compact = compactSizeQuery(size);
+  return (rows || []).filter((r) => {
+    const got = String(r.size || "").replace(/\s+/g, "").toUpperCase();
+    if (got && got === want) return true;
+    const blob = `${r.size || ""} ${r.description || ""} ${r.sku || ""}`.toUpperCase().replace(/\s+/g, "");
+    return blob.includes(want) || (compact && blob.includes(compact));
+  });
+}
+
+async function searchSize(page, size, log = () => {}) {
   const q = String(size).trim();
+  const compact = compactSizeQuery(q);
   await openSearchTyres(page);
   await page.getByText(/Tyre Search|Quick Size|Search/i).first().waitFor({ state: "visible", timeout: 30_000 });
 
+  // Clear previous results so leftover SKUs are not mistaken for this search.
+  const clearBtn = page.getByRole("button", { name: /^Clear$/i }).or(page.locator('input[value="Clear"]'));
+  if (await clearBtn.count()) {
+    await clearBtn.first().click().catch(() => {});
+    await page.waitForTimeout(400);
+  }
+
   await fillSearchQuery(page, q);
+  log(`  typed ${compact}`);
 
   const searchBtn = page.getByRole("button", { name: /^Search$/i }).or(page.locator('input[value="Search"]')).first();
   if (await searchBtn.count()) await searchBtn.click();
   else await page.keyboard.press("Enter");
-  await page.waitForTimeout(1500);
 
+  try {
+    await page.waitForFunction(
+      ({ sizeText, compactText }) => {
+        const t = String((document.body && document.body.innerText) || "");
+        const hasHit = t.includes(sizeText) || t.includes(compactText);
+        return hasHit && (/SKU:/i.test(t) || /Get Cost/i.test(t) || /Yokohama/i.test(t));
+      },
+      { sizeText: q, compactText: compact },
+      { timeout: 12_000 }
+    );
+  } catch {
+    /* checked below */
+  }
+  await page.waitForTimeout(700);
+
+  const bodyText = await page.evaluate(() => String(document.body?.innerText || ""));
+  const mentionsSize = bodyText.includes(q) || bodyText.includes(compact);
   const hasGetCost = await page.getByText(/Get Cost/i).count();
   const hasSku = await page.getByText(/SKU:/i).count();
-  if (!hasGetCost && !hasSku) {
+  if (!mentionsSize || (!hasGetCost && !hasSku)) {
     const dump = await describeControls(page);
-    throw new Error(`No search results for ${q} (tried ${compactSizeQuery(q)}). Page controls: ${JSON.stringify(dump)}`);
+    throw new Error(
+      `No search results for ${q} (tried ${compact}; sizeOnPage=${mentionsSize}). Page controls: ${JSON.stringify(dump)}`
+    );
   }
+  log(`  results ok (Get Cost×${hasGetCost}, SKU×${hasSku})`);
 }
 
 /** Count product-looking pictures (skip tiny icons). */
@@ -702,49 +754,52 @@ async function readResultRows(page) {
         });
       }
     }
-    // Angular / CSS-grid fallback: one entry per SKU (prefer blocks that include a photo).
-    if (!rows.length) {
-      const bySku = new Map();
-      const blocks = [...document.querySelectorAll("div, tr, li, article, section, td")];
-      for (const block of blocks) {
-        const text = norm(block.innerText);
-        if (!/SKU:/i.test(text) || text.length > 900) continue;
-        if (!/\$\s*\d/.test(text) && !/Get Cost/i.test(text)) continue;
-        const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
-        if (!skuMatch) continue;
-        const sku = skuMatch[1];
-        const hasImg = block.querySelector("img") ? 1 : 0;
-        const score = text.length - hasImg * 400;
-        const prev = bySku.get(sku);
-        if (prev && prev.score <= score) continue;
-        const sizeMatch = /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(text);
-        let cost = "";
-        for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
-          const n = Number(m[1]);
-          if (n > 0 && Math.abs(n - 6.65) > 0.001) {
-            cost = `$${m[1]}`;
-            break;
-          }
-        }
-        const stockMatch = /(\d+)\+\s*More\s+Available|(\d+)\s+More\s+Available|(\d+)\+(?!\d)/i.exec(text);
-        const onHand = stockMatch ? stockMatch[0] : "";
-        const descMatch = /Yokohama\s+\d{3}\/\d{2}R\d{2}[^\n$]{0,80}/i.exec(text);
-        bySku.set(sku, {
-          score,
-          row: {
-            sku,
-            size: sizeMatch ? sizeMatch[1] : "",
-            description: descMatch ? norm(descMatch[0]) : text.slice(0, 180),
-            cost,
-            onHand,
-            image: bestImage(block) || imageForSku(sku),
-          },
-        });
-      }
-      for (const { row } of bySku.values()) {
-        if (row.cost) rows.push(row);
-      }
+    // Also harvest SKU blocks (div/grid). Keep Get Cost rows — do not require $ yet.
+    const bySku = new Map();
+    for (const row of rows) {
+      if (row.sku) bySku.set(row.sku, row);
     }
+    const blocks = [...document.querySelectorAll("div, tr, li, article, section, td")];
+    for (const block of blocks) {
+      const text = norm(block.innerText);
+      if (!/SKU:/i.test(text) || text.length > 1200) continue;
+      if (!/\$\s*\d/.test(text) && !/Get Cost/i.test(text) && !/Yokohama/i.test(text)) continue;
+      const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
+      if (!skuMatch) continue;
+      const sku = skuMatch[1];
+      const hasImg = block.querySelector("img") ? 1 : 0;
+      const score = text.length - hasImg * 400;
+      const prev = bySku.get(sku);
+      if (prev && text.length > 500 && score > 400) continue;
+      const sizeMatch = /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(text);
+      let cost = prev?.cost || "";
+      if (/Get Cost/i.test(text) && !/\$\s*\d/.test(cost)) cost = "Get Cost ...";
+      for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
+        const n = Number(m[1]);
+        if (n > 0 && Math.abs(n - 6.65) > 0.001) {
+          cost = `$${m[1]}`;
+          break;
+        }
+      }
+      const stockMatch = /(\d+)\+\s*More\s+Available|(\d+)\s+More\s+Available|(\d+)\+(?!\d)/i.exec(text);
+      const onHand = stockMatch ? stockMatch[0] : prev?.onHand || "";
+      const descMatch = /Yokohama\s+\d{3}\/\d{2}R\d{2}[^\n$]{0,80}/i.exec(text);
+      const next = {
+        sku,
+        size: sizeMatch ? sizeMatch[1] : prev?.size || "",
+        description: descMatch ? norm(descMatch[0]) : prev?.description || text.slice(0, 180),
+        cost,
+        onHand,
+        image: bestImage(block) || imageForSku(sku) || prev?.image || "",
+      };
+      const better =
+        !prev ||
+        (/\$\s*\d/.test(next.cost) && !/\$\s*\d/.test(prev.cost || "")) ||
+        (next.image && !prev.image);
+      if (better) bySku.set(sku, next);
+    }
+    rows.length = 0;
+    rows.push(...bySku.values());
 
     // Last pass: fill any missing pictures by SKU.
     for (const row of rows) {
@@ -956,10 +1011,12 @@ async function scrapeYokohama({
       throw err;
     }
     await snap("after-login");
+    let sizesOk = 0;
+    let sizesEmpty = 0;
     for (const size of sizes) {
       log(`Search ${size}`);
       try {
-        await searchSize(page, size);
+        await searchSize(page, size, log);
         await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
         // Prices only by default — picture-view / expand broke later size searches.
         if (capturePhotos) {
@@ -968,7 +1025,11 @@ async function scrapeYokohama({
           log(`  page product imgs: ${pageImgs}; api image skus: ${imageBySku.size}`);
         }
         await revealAllCosts(page);
-        const found = await readResultRows(page);
+        const allFound = await readResultRows(page);
+        const found = filterRowsForSize(allFound, size);
+        if (allFound.length && !found.length) {
+          log(`  skipped ${allFound.length} leftover SKU(s) not matching ${size}`);
+        }
         for (const r of found) {
           if (!r.image && r.sku) {
             const fromApi = imageBySku.get(String(r.sku).toUpperCase());
@@ -980,7 +1041,9 @@ async function scrapeYokohama({
           raw.push({ ...r, searched: size });
         }
         const pricedHere = found.filter((r) => convertYokohamaRow(r)).length;
-        log(`  ${found.length} raw row(s), ${pricedHere} with a usable cost`);
+        log(`  ${found.length} raw row(s) for ${size}, ${pricedHere} with a usable cost`);
+        if (pricedHere) sizesOk += 1;
+        else sizesEmpty += 1;
 
         if (capturePhotos && screenshotDir && found.length) {
           const batch = await downloadLocalPictures({
@@ -996,10 +1059,12 @@ async function scrapeYokohama({
         }
       } catch (err) {
         lastError = err;
+        sizesEmpty += 1;
         log(`  failed: ${err.message}`);
         await snap(`fail-${size.replace(/[^\w]+/g, "-")}`);
       }
     }
+    log(`Size summary: ${sizesOk} with prices, ${sizesEmpty} empty/failed (of ${sizes.length})`);
     if (screenshotDir) {
       try {
         const fs = require("fs");
@@ -1067,6 +1132,7 @@ module.exports = {
   DEFAULT_SIZES,
   parseSizeParts,
   compactSizeQuery,
+  filterRowsForSize,
   convertYokohamaRow,
   normalizeImageUrl,
   harvestImagesFromJson,

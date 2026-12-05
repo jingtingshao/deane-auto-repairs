@@ -18,6 +18,19 @@ const {
 }
 
 {
+  const { filterRowsForSize } = require("../data/yokohama-scrape");
+  const kept = filterRowsForSize(
+    [
+      { sku: "2157016G033", size: "215/70R16", description: "Yokohama 215/70R16 G033", cost: "$290" },
+      { sku: "2055516ES", size: "205/55R16", description: "Yokohama 205/55R16 ES32", cost: "$99" },
+    ],
+    "205/55R16"
+  );
+  assert.strictEqual(kept.length, 1);
+  assert.strictEqual(kept[0].sku, "2055516ES");
+}
+
+{
   const row = convertYokohamaRow({
     sku: "2055516ES",
     size: "205/55R16",

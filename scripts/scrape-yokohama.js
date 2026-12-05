@@ -53,8 +53,8 @@ if (!username || !password) {
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
     withPhotos
-      ? "Yokohama scrape v5 — prices + photos (photos optional; can miss sizes)"
-      : "Yokohama scrape v5 — prices only (same path that got ~62 rows before photos)"
+      ? "Yokohama scrape v6 — prices + photos (photos optional; can miss sizes)"
+      : "Yokohama scrape v6 — prices only, Clear+size-match (ignore leftover SKUs)"
   );
   const sizeList = sizes.length ? sizes : DEFAULT_SIZES;
   const { rows, raw, apiSamples, pictures = [], lastError, sizesTried = sizeList } = await scrapeYokohama({
