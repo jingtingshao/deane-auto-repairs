@@ -50,6 +50,8 @@ if (!username || !password) {
   const started = Date.now();
   const outDir = path.join(__dirname, "..", "exports");
   fs.mkdirSync(outDir, { recursive: true });
+  // If you still see "(N with photos)" and only a JSON file (no zip), you are on old code — git pull / checkout the photo branch.
+  console.log("Yokohama scrape v3 — expand rows + local photos + zip upload");
   const { rows, raw, apiSamples, pictures = [], lastError } = await scrapeYokohama({
     username,
     password,
