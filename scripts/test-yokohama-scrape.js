@@ -121,10 +121,12 @@ const {
 {
   const payload = buildUploadPayload(
     [{ supplier: "Yokohama", size: "205/55R16", brand: "Yokohama", cost_ex: 99 }],
-    "2026-12-03"
+    "2026-12-03",
+    [{ brand: "Yokohama", pattern: "ES32", file: "yokohama-images\\yokohama-es32.webp" }]
   );
   assert.strictEqual(payload.merge, true);
   assert.strictEqual(payload.sources[0].supplier, "Yokohama");
+  assert.strictEqual(payload.pictures[0].file, "yokohama-images/yokohama-es32.webp");
 }
 
 console.log("test-yokohama-scrape: ok");

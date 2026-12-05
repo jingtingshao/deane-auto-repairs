@@ -11310,8 +11310,74 @@ app.post("/api/inventory/:id/adjust", requireOwnerAdmin, (req, res) => {
 
 const tyrePriceUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 },
+  // Yokohama zip = price JSON + local WebP photos from the workshop scrape.
+  limits: { fileSize: 40 * 1024 * 1024 },
 });
+
+/** Parse tyre-price JSON, or a zip that also carries yokohama-images/*.webp. */
+async function parseTyrePriceUploadFile(file) {
+  const name = String(file.originalname || "").toLowerCase();
+  const isZip =
+    name.endsWith(".zip") || (file.buffer?.[0] === 0x50 && file.buffer?.[1] === 0x4b);
+  if (!isZip) {
+    try {
+      return { payload: JSON.parse(file.buffer.toString("utf8")), pictureBuffers: [] };
+    } catch {
+      const err = new Error("That is not a price data file (expected tyre-price-data.json or yokohama-tyre-upload.zip).");
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  const JSZip = require("jszip");
+  const zip = await JSZip.loadAsync(file.buffer);
+  const jsonEntry =
+    zip.file("yokohama-tyre-price-data.json") ||
+    zip.file("tyre-price-data.json") ||
+    Object.values(zip.files).find((f) => !f.dir && /\.json$/i.test(f.name) && !/image-debug|api-samples/i.test(f.name));
+  if (!jsonEntry) {
+    const err = new Error("That zip has no tyre-price-data.json inside.");
+    err.status = 400;
+    throw err;
+  }
+  let payload;
+  try {
+    payload = JSON.parse(await jsonEntry.async("string"));
+  } catch {
+    const err = new Error("The price JSON inside that zip could not be read.");
+    err.status = 400;
+    throw err;
+  }
+
+  const pictureBuffers = [];
+  const listed = Array.isArray(payload.pictures) ? payload.pictures : [];
+  for (const pic of listed) {
+    const rel = String(pic?.file || "").replace(/^\/+/, "").replace(/\\/g, "/");
+    if (!pic?.brand || !pic?.pattern || !rel) continue;
+    const entry = zip.file(rel) || zip.file(rel.split("/").pop());
+    if (!entry || entry.dir) continue;
+    pictureBuffers.push({
+      brand: String(pic.brand).trim(),
+      pattern: String(pic.pattern).trim(),
+      buffer: await entry.async("nodebuffer"),
+    });
+  }
+  // Also pick up any loose yokohama-images/* not listed in pictures[].
+  if (!pictureBuffers.length) {
+    for (const [entryName, entry] of Object.entries(zip.files)) {
+      if (entry.dir || !/yokohama-images\/.+\.(webp|png|jpe?g)$/i.test(entryName)) continue;
+      const base = entryName.split("/").pop().replace(/\.[^.]+$/, "");
+      const parts = base.split("-");
+      if (parts.length < 2) continue;
+      pictureBuffers.push({
+        brand: "Yokohama",
+        pattern: parts.slice(1).join(" ").replace(/\b\w/g, (c) => c.toUpperCase()),
+        buffer: await entry.async("nodebuffer"),
+      });
+    }
+  }
+  return { payload, pictureBuffers };
+}
 let tyrePriceRowsCache = { mtimeMs: -1, rows: [] };
 
 function readTyrePriceRows() {
@@ -11539,12 +11605,8 @@ async function applyNewTyreRows({ rows, sources, scrapedOn, actor, intro, failur
 app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("file"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
-    let payload;
-    try {
-      payload = JSON.parse(req.file.buffer.toString("utf8"));
-    } catch {
-      return res.status(400).json({ error: "That is not a price data file (expected tyre-price-data.json)." });
-    }
+    const { payload, pictureBuffers } = await parseTyrePriceUploadFile(req.file);
+    req.file.buffer = null;
     const parsed = tyrePricesLib.validateUpload(payload);
     let { rows, sources, scrapedOn } = parsed;
     if (parsed.merge) {
@@ -11567,6 +11629,17 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
       rows = cleanRows;
       sources = cleanSources;
       scrapedOn = day;
+    } else {
+      // Guard: a partial file (e.g. Yokohama-only) must not wipe the full list.
+      const oldCount = readTyrePriceRows().length;
+      if (oldCount >= 200 && rows.length < oldCount * 0.5) {
+        return res.status(400).json({
+          error:
+            `That file only has ${rows.length} tyres, but the shop already has ${oldCount}. ` +
+            `Upload yokohama-tyre-upload.zip (merge) or a full tyre-price-data.json. ` +
+            `Or press Refresh prices now to re-download Tyremax / Wing / Value / Blairs.`,
+        });
+      }
     }
     const result = await applyNewTyreRows({
       rows,
@@ -11577,7 +11650,33 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
         ? "Yokohama (or merge) tyre prices were uploaded in Admin"
         : "New supplier tyre prices were uploaded in Admin",
     });
-    res.json({ rowCount: rows.length, sources, scrapedOn, merged: Boolean(parsed.merge), ...result });
+
+    let picturesSaved = 0;
+    const pictureErrors = [];
+    for (const pic of pictureBuffers) {
+      try {
+        await tyreImages.saveManual({
+          brand: pic.brand,
+          pattern: pic.pattern,
+          buffer: pic.buffer,
+          actor: nowActor(req),
+          now: nowIso(),
+        });
+        picturesSaved += 1;
+      } catch (err) {
+        pictureErrors.push(`${pic.brand} ${pic.pattern}: ${err.message || err}`);
+      }
+    }
+
+    res.json({
+      rowCount: rows.length,
+      sources,
+      scrapedOn,
+      merged: Boolean(parsed.merge),
+      picturesSaved,
+      pictureErrors: pictureErrors.slice(0, 8),
+      ...result,
+    });
   } catch (err) {
     res.status(err.status || 400).json({ error: err.message });
   }

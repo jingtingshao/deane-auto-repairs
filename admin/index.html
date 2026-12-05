@@ -782,11 +782,11 @@
               <legend>Supplier price data</legend>
               <p id="tyre-data-info" class="muted small"></p>
               <p id="tyre-refresh-info" class="muted small"></p>
-              <p class="muted small">Yokohama dealer costs only work from a New Zealand workshop PC (Render cannot open dealers.yokohama.co.nz). On that PC run <code>node scripts/scrape-yokohama.js</code>, then upload <code>exports/yokohama-tyre-price-data.json</code> here. That file merges Yokohama only and keeps Tyremax / Wing / Value / Blairs.</p>
+              <p class="muted small">Yokohama dealer costs only work from a New Zealand workshop PC (Render cannot open dealers.yokohama.co.nz). On that PC run <code>node scripts/scrape-yokohama.js</code>, then upload <code>exports/yokohama-tyre-upload.zip</code> here (prices + photos). That zip merges Yokohama only and keeps Tyremax / Wing / Value / Blairs.</p>
               <div class="line-actions">
                 <button type="button" id="btn-tyre-refresh" class="primary">Refresh prices now</button>
                 <button type="button" id="btn-tyre-upload" class="ghost">Upload new price data</button>
-                <input id="tyre-upload-input" type="file" accept=".json,application/json" hidden />
+                <input id="tyre-upload-input" type="file" accept=".json,.zip,application/json,application/zip" hidden />
                 <button type="button" id="btn-tyre-export" class="ghost">Download for Excel</button>
               </div>
             </fieldset>

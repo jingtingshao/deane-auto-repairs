@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Workshop PC only (New Zealand network): scrape Yokohama dealer costs.
+ * Workshop PC only (New Zealand network): scrape Yokohama dealer costs + photos.
  *
  * Setup (once):
  *   cd deane-auto-repairs
@@ -18,8 +18,8 @@
  *   node scripts/scrape-yokohama.js --headed --keep-open 205/55R16
  *
  * Then Admin → Tyre prices → Upload new price data → choose:
- *   exports/yokohama-tyre-price-data.json
- * (merge:true keeps Tyremax/Wing/Value/Blairs rows; only Yokohama is replaced)
+ *   exports/yokohama-tyre-upload.zip
+ * (merge:true keeps Tyremax/Wing/Value/Blairs; Yokohama prices + photos update)
  * Then Publish.
  */
 "use strict";
@@ -31,6 +31,7 @@ const {
   DEFAULT_SIZES,
   scrapeYokohama,
   buildUploadPayload,
+  writeUploadZip,
 } = require("../data/yokohama-scrape");
 
 const args = process.argv.slice(2);
@@ -49,7 +50,7 @@ if (!username || !password) {
   const started = Date.now();
   const outDir = path.join(__dirname, "..", "exports");
   fs.mkdirSync(outDir, { recursive: true });
-  const { rows, raw, apiSamples, lastError } = await scrapeYokohama({
+  const { rows, raw, apiSamples, pictures = [], lastError } = await scrapeYokohama({
     username,
     password,
     sizes: sizes.length ? sizes : DEFAULT_SIZES,
@@ -59,7 +60,7 @@ if (!username || !password) {
     log: (msg) => console.log(msg),
   });
   const scrapedOn = new Date().toISOString().slice(0, 10);
-  const payload = buildUploadPayload(rows, scrapedOn);
+  const payload = buildUploadPayload(rows, scrapedOn, pictures);
   const outFile = path.join(outDir, "yokohama-tyre-price-data.json");
   fs.writeFileSync(outFile, JSON.stringify(payload, null, 2));
   if (apiSamples?.length) {
@@ -68,20 +69,31 @@ if (!username || !password) {
       JSON.stringify(apiSamples.slice(0, 40), null, 2)
     );
   }
+  let zipFile = null;
+  try {
+    zipFile = await writeUploadZip({ outDir, payload, pictures });
+  } catch (err) {
+    console.log(`Zip failed: ${err.message}`);
+  }
   const sample = rows.find((r) => r.size === "205/55R16") || rows[0];
   const withPhoto = rows.filter((r) => r.image).length;
   console.log(
-    `Yokohama: ${rows.length} priced rows from ${raw.length} raw lines in ${Math.round((Date.now() - started) / 1000)}s (${withPhoto} with photos)`
+    `Yokohama: ${rows.length} priced rows from ${raw.length} raw lines in ${Math.round((Date.now() - started) / 1000)}s (${withPhoto} URL photos, ${pictures.length} saved locally)`
   );
   if (lastError) console.log(`Last error: ${lastError}`);
   if (sample) {
     console.log(
-      `Sample: ${sample.size} ${sample.brand} ${sample.pattern} ${sample.load_speed || ""} cost $${sample.cost_ex} stock ${sample.stock}${sample.image ? " +photo" : " (no photo)"}`
+      `Sample: ${sample.size} ${sample.brand} ${sample.pattern} ${sample.load_speed || ""} cost $${sample.cost_ex} stock ${sample.stock}${sample.image ? " +photo" : " (no photo URL)"}`
     );
   }
   console.log(`Wrote ${outFile}`);
+  if (zipFile) console.log(`Wrote ${zipFile}`);
   console.log("Screenshots (if any) are in exports\\yokohama-*.png");
-  console.log("Next: Admin → Tyre prices → Upload that file → Publish");
+  console.log(
+    zipFile
+      ? "Next: Admin → Tyre prices → Upload exports\\yokohama-tyre-upload.zip → Publish"
+      : "Next: Admin → Tyre prices → Upload exports\\yokohama-tyre-price-data.json → Publish"
+  );
 })().catch((err) => {
   console.error(err.message || err);
   process.exit(1);

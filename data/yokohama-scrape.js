@@ -739,6 +739,125 @@ async function readResultRows(page) {
   });
 }
 
+function pictureFileName(brand, pattern) {
+  const base = `${brand || ""}-${pattern || ""}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 80);
+  return `${base || "tyre"}.webp`;
+}
+
+/**
+ * Download product photos on the workshop PC (NZ IP + dealer session).
+ * Saves WebP files under outDir/yokohama-images/ for the Admin zip upload.
+ */
+async function downloadLocalPictures({ page, rawRows, imageBySku, outDir, log = () => {} }) {
+  const fs = require("fs");
+  const path = require("path");
+  let sharp;
+  try {
+    sharp = require("sharp");
+  } catch {
+    log("  sharp not installed — skipping local photo save (npm install sharp)");
+    return [];
+  }
+  const { nicePattern } = require("./tyre-prices");
+  const imgDir = path.join(outDir, "yokohama-images");
+  fs.mkdirSync(imgDir, { recursive: true });
+
+  const converted = [];
+  for (const raw of rawRows || []) {
+    const row = convertYokohamaRow(raw);
+    if (row) converted.push({ ...row, _rawSku: raw.sku || row.sku });
+  }
+
+  const pictures = [];
+  const seen = new Set();
+  for (const row of converted) {
+    const pattern = nicePattern(row.pattern);
+    if (!pattern) continue;
+    const key = `${row.brand}|${pattern}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const sku = String(row._rawSku || row.sku || "").trim();
+    let url =
+      normalizeImageUrl(row.image) ||
+      (sku ? imageBySku.get(sku.toUpperCase()) || imageBySku.get(sku) : null) ||
+      null;
+
+    let buffer = null;
+    if (url) {
+      try {
+        const res = await page.context().request.get(url, { timeout: 30_000 });
+        if (res.ok()) buffer = Buffer.from(await res.body());
+      } catch (err) {
+        log(`  photo URL fail ${sku || pattern}: ${err.message}`);
+      }
+    }
+
+    // Fallback: screenshot the product img still on screen for this SKU.
+    if ((!buffer || buffer.length < 1500) && sku) {
+      try {
+        const anchor = page.getByText(new RegExp(`SKU:\\s*${sku}`, "i")).first();
+        if (await anchor.count()) {
+          const img = anchor.locator("xpath=ancestor::tr[1]//img").or(anchor.locator("xpath=ancestor::div[contains(@class,'row') or contains(@class,'item')][1]//img")).first();
+          if (await img.count()) {
+            buffer = await img.screenshot({ type: "png", timeout: 5_000 });
+          }
+        }
+      } catch {
+        /* no on-screen image */
+      }
+    }
+
+    if (!buffer || buffer.length < 1500) continue;
+
+    let out;
+    try {
+      out = await sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 })
+        .rotate()
+        .resize({ width: 360, height: 360, fit: "contain", background: "#ffffff" })
+        .flatten({ background: "#ffffff" })
+        .webp({ quality: 80 })
+        .toBuffer();
+    } catch (err) {
+      log(`  photo convert fail ${pattern}: ${err.message}`);
+      continue;
+    }
+
+    const file = pictureFileName(row.brand, pattern);
+    fs.writeFileSync(path.join(imgDir, file), out);
+    pictures.push({ brand: row.brand, pattern, file: `yokohama-images/${file}` });
+  }
+
+  log(`  saved ${pictures.length} local photo(s) under yokohama-images/`);
+  return pictures;
+}
+
+/** Zip price JSON + local photos for a single Admin upload. */
+async function writeUploadZip({ outDir, payload, pictures = [] }) {
+  const fs = require("fs");
+  const path = require("path");
+  const archiver = require("archiver");
+  const zipPath = path.join(outDir, "yokohama-tyre-upload.zip");
+  await new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(zipPath);
+    const archive = archiver("zip", { zlib: { level: 9 } });
+    out.on("close", resolve);
+    archive.on("error", reject);
+    archive.pipe(out);
+    archive.append(JSON.stringify(payload, null, 2), { name: "yokohama-tyre-price-data.json" });
+    for (const pic of pictures) {
+      const abs = path.join(outDir, pic.file);
+      if (fs.existsSync(abs)) archive.file(abs, { name: pic.file.replace(/\\/g, "/") });
+    }
+    archive.finalize();
+  });
+  return zipPath;
+}
+
 /**
  * Scrape Yokohama dealer costs for the given sizes.
  * @returns {{ rows: object[], raw: object[], sizesTried: string[] }}
@@ -804,6 +923,7 @@ async function scrapeYokohama({
   const raw = [];
   const seen = new Set();
   let lastError = null;
+  let pictures = [];
   try {
     log("Logging in to Yokohama dealers…");
     try {
@@ -834,13 +954,31 @@ async function scrapeYokohama({
             const fromApi = imageBySku.get(String(r.sku).toUpperCase());
             if (fromApi) r.image = fromApi;
           }
+          // Prefer a network image URL if the row still has none.
+          if (!r.image && networkImages.length) {
+            /* kept for debug; SKU mapping comes from API harvest */
+          }
           const key = `${r.sku}|${r.size}|${r.cost}`;
           if (seen.has(key)) continue;
           seen.add(key);
           raw.push({ ...r, searched: size });
         }
         const withImg = found.filter((r) => r.image).length;
-        log(`  ${found.length} row(s), ${withImg} with photos`);
+        log(`  ${found.length} row(s), ${withImg} with photo URLs`);
+
+        // Grab photos while this size's results (and session cookies) are live.
+        if (screenshotDir && found.length) {
+          const batch = await downloadLocalPictures({
+            page,
+            rawRows: found,
+            imageBySku,
+            outDir: screenshotDir,
+            log,
+          });
+          const byKey = new Map(pictures.map((p) => [`${p.brand}|${p.pattern}`.toLowerCase(), p]));
+          for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
+          pictures = [...byKey.values()];
+        }
       } catch (err) {
         lastError = err;
         log(`  failed: ${err.message}`);
@@ -857,6 +995,7 @@ async function scrapeYokohama({
             {
               imageBySku: Object.fromEntries(imageBySku),
               networkImages: networkImages.slice(0, 80),
+              pictures,
             },
             null,
             2
@@ -888,16 +1027,22 @@ async function scrapeYokohama({
     sizesTried: sizes,
     apiSamples,
     imageBySku: Object.fromEntries(imageBySku),
+    pictures,
     lastError: lastError ? String(lastError.message || lastError) : null,
   };
 }
 
-function buildUploadPayload(rows, scrapedOn = new Date().toISOString().slice(0, 10)) {
+function buildUploadPayload(rows, scrapedOn = new Date().toISOString().slice(0, 10), pictures = []) {
   return {
     merge: true,
     scrapedOn,
     sources: [{ supplier: "Yokohama", scrapedOn, count: rows.length }],
     rows,
+    pictures: (pictures || []).map((p) => ({
+      brand: p.brand,
+      pattern: p.pattern,
+      file: String(p.file || "").replace(/\\/g, "/"),
+    })),
   };
 }
 
@@ -910,6 +1055,8 @@ module.exports = {
   convertYokohamaRow,
   normalizeImageUrl,
   harvestImagesFromJson,
+  downloadLocalPictures,
+  writeUploadZip,
   scrapeYokohama,
   buildUploadPayload,
 };
