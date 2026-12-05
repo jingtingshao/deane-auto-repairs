@@ -435,6 +435,22 @@ async function fillSearchQuery(page, q) {
   await page.waitForTimeout(200);
 }
 
+/** Fresh Product Search screen — expand/grid toggles leave the SPA in a bad state for the next size. */
+async function resetProductSearch(page, log = () => {}) {
+  try {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  } catch (err) {
+    log(`  reset navigation: ${err.message}`);
+  }
+  await page.waitForTimeout(700);
+  await openSearchTyres(page);
+  const clearBtn = page.getByRole("button", { name: /^Clear$/i }).or(page.locator('input[value="Clear"]'));
+  if (await clearBtn.count()) {
+    await clearBtn.first().click().catch(() => {});
+    await page.waitForTimeout(300);
+  }
+}
+
 async function searchSize(page, size) {
   const q = String(size).trim();
   await openSearchTyres(page);
@@ -586,103 +602,36 @@ async function expandResultRows(page, log = () => {}) {
 }
 
 /**
- * Portal defaults to compact list (no photos). Prefer grid/detail view and/or
- * expand rows so DESCRIPTION tread thumbnails are visible (every size has them).
+ * Portal defaults to compact list (no photos). Expand rows (or an explicit
+ * Detail/Grid control) so DESCRIPTION tread thumbnails appear.
+ * Do not click hamburger / blind header icons — that breaks later searches.
  */
 async function preferPictureView(page, log = () => {}) {
   let imgs = await countProductImages(page);
   if (imgs >= 2) return imgs;
 
-  const tryClick = async (loc, label) => {
-    const n = await loc.count();
-    for (let i = 0; i < Math.min(n, 8); i++) {
-      const el = loc.nth(i);
-      if (!(await el.isVisible().catch(() => false))) continue;
-      try {
-        await el.click({ timeout: 3_000 });
-        await page.waitForTimeout(800);
-        await waitForProductImages(page, 2, 3_000);
-        imgs = await countProductImages(page);
-        if (imgs >= 2) {
-          log(`  switched to picture view via ${label} (${imgs} photos)`);
-          return true;
-        }
-      } catch {
-        /* try next */
-      }
-    }
-    return false;
-  };
-
-  // Title / aria-label toggles (Detail / Grid / Picture)
-  if (
-    await tryClick(
-      page.locator(
-        'button[title*="Detail" i], button[title*="Image" i], button[title*="Picture" i], button[title*="Photo" i], button[title*="Card" i], button[title*="Grid" i], button[title*="Gallery" i], button[aria-label*="Detail" i], button[aria-label*="Image" i], button[aria-label*="Picture" i], button[aria-label*="Grid" i], a[title*="Detail" i], a[title*="Image" i], a[title*="Picture" i], a[title*="Grid" i]'
-      ),
-      "title"
-    )
-  ) {
-    return imgs;
-  }
-
-  // Red header view icons (hamburger | list | grid) — click rightmost small icon in top-left.
-  const headerSwitched = await page.evaluate(() => {
-    const icons = [...document.querySelectorAll("button, a, i, span, div")]
-      .map((el) => ({ el, r: el.getBoundingClientRect() }))
-      .filter(
-        ({ r }) =>
-          r.y >= 0 &&
-          r.y < 78 &&
-          r.x < 240 &&
-          r.width >= 14 &&
-          r.width <= 56 &&
-          r.height >= 14 &&
-          r.height <= 56
-      )
-      .sort((a, b) => a.r.x - b.r.x);
-    const picked = [];
-    for (const item of icons) {
-      const last = picked[picked.length - 1];
-      if (last && Math.abs(last.r.x - item.r.x) < 8) continue;
-      picked.push(item);
-      if (picked.length >= 5) break;
-    }
-    // Prefer grid/picture (usually 3rd icon); skip hamburger (1st).
-    for (let i = Math.min(picked.length, 4) - 1; i >= 1; i--) {
-      try {
-        picked[i].el.click();
-        return i + 1;
-      } catch {
-        /* next */
-      }
-    }
-    return 0;
-  });
-  if (headerSwitched) {
-    await page.waitForTimeout(900);
-    await waitForProductImages(page, 2, 4_000);
-    imgs = await countProductImages(page);
-    if (imgs >= 2) {
-      log(`  switched to picture view via header icon #${headerSwitched} (${imgs} photos)`);
-      return imgs;
-    }
-  }
-
-  // Expand each compact row (red triangles) — this is what shows DESCRIPTION photos.
   imgs = await expandResultRows(page, log);
   if (imgs >= 1) return imgs;
 
-  // Icon-only toolbar buttons near Search
-  if (
-    await tryClick(
-      page.locator(
-        '[class*="view"] button:visible, [class*="View"] button:visible, [class*="toolbar"] button:visible, .btn-group button:visible, [role="toolbar"] button:visible'
-      ),
-      "toolbar"
-    )
-  ) {
-    return imgs;
+  const titled = page.locator(
+    'button[title*="Detail" i], button[title*="Grid" i], button[title*="Picture" i], button[aria-label*="Detail" i], button[aria-label*="Grid" i], a[title*="Detail" i], a[title*="Grid" i]'
+  );
+  const n = await titled.count();
+  for (let i = 0; i < Math.min(n, 4); i++) {
+    const el = titled.nth(i);
+    if (!(await el.isVisible().catch(() => false))) continue;
+    try {
+      await el.click({ timeout: 3_000 });
+      await page.waitForTimeout(800);
+      await waitForProductImages(page, 2, 3_000);
+      imgs = await countProductImages(page);
+      if (imgs >= 2) {
+        log(`  switched to picture view via title (${imgs} photos)`);
+        return imgs;
+      }
+    } catch {
+      /* next */
+    }
   }
 
   log(`  picture view not found (${imgs} product photos on screen)`);
@@ -1142,6 +1091,7 @@ async function scrapeYokohama({
   headed = false,
   keepOpen = false,
   screenshotDir = null,
+  capturePhotos = true,
   log = () => {},
 }) {
   if (!username || !password) throw new Error("Yokohama username/password required");
@@ -1216,12 +1166,21 @@ async function scrapeYokohama({
     for (const size of sizes) {
       log(`Search ${size}`);
       try {
+        // Always reload Search — prior expand/photo steps leave Angular stuck.
+        await resetProductSearch(page, log);
         await searchSize(page, size);
         await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
 
-        // Prices first in compact list (expand/picture toggles can break Get Cost).
+        // Prices first in compact list.
         await revealAllCosts(page);
-        const found = await readResultRows(page);
+        let found = await readResultRows(page);
+        if (!found.length) {
+          log("  no rows after Get Cost — retry once on a fresh search page");
+          await resetProductSearch(page, log);
+          await searchSize(page, size);
+          await revealAllCosts(page);
+          found = await readResultRows(page);
+        }
         for (const r of found) {
           if (!r.image && r.sku) {
             const fromApi = imageBySku.get(String(r.sku).toUpperCase());
@@ -1232,11 +1191,13 @@ async function scrapeYokohama({
           seen.add(key);
           raw.push({ ...r, searched: size });
         }
-        log(`  ${found.length} priced/raw row(s) after Get Cost`);
+        const pricedHere = found.filter((r) => convertYokohamaRow(r)).length;
+        log(`  ${found.length} raw row(s), ${pricedHere} with a usable cost`);
 
-        // Then reveal DESCRIPTION thumbs (grid/detail or expand) and save photos.
+        if (!capturePhotos || !screenshotDir || !found.length) continue;
+
+        // Photos after costs: expand rows only (no header hamburger clicks).
         await preferPictureView(page, log);
-        await expandResultRows(page, log);
         await waitForProductImages(page, 1, 4_000);
         const pageImgs = await countProductImages(page);
         log(`  page product imgs: ${pageImgs}; api image skus: ${imageBySku.size}`);
@@ -1253,7 +1214,6 @@ async function scrapeYokohama({
             if (fromMap) r.image = fromMap;
           }
         }
-        // Keep image URLs on the raw rows we already queued for this size.
         for (const r of raw) {
           if (r.searched !== size || r.image || !r.sku) continue;
           const fromMap =
@@ -1262,25 +1222,23 @@ async function scrapeYokohama({
           if (fromMap) r.image = fromMap;
         }
 
-        if (screenshotDir && found.length) {
-          const batch = await downloadLocalPictures({
-            page,
-            rawRows: found,
-            imageBySku,
-            outDir: screenshotDir,
-            log,
-            existingKeys: pictureKeys,
-          });
-          const byKey = new Map(pictures.map((p) => [`${p.brand}|${p.pattern}`.toLowerCase(), p]));
-          for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
-          pictures = [...byKey.values()];
-        }
-        const withImg = found.filter((r) => r.image).length;
-        log(`  ${withImg} with photo URLs; ${pictures.length} local pattern photo(s) total`);
+        const batch = await downloadLocalPictures({
+          page,
+          rawRows: found,
+          imageBySku,
+          outDir: screenshotDir,
+          log,
+          existingKeys: pictureKeys,
+        });
+        const byKey = new Map(pictures.map((p) => [`${p.brand}|${p.pattern}`.toLowerCase(), p]));
+        for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
+        pictures = [...byKey.values()];
+        log(`  ${found.filter((r) => r.image).length} with photo URLs; ${pictures.length} local pattern photo(s) total`);
       } catch (err) {
         lastError = err;
         log(`  failed: ${err.message}`);
         await snap(`fail-${size.replace(/[^\w]+/g, "-")}`);
+        await resetProductSearch(page, log).catch(() => {});
       }
     }
     if (screenshotDir) {

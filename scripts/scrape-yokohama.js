@@ -16,6 +16,7 @@
  *   node scripts/scrape-yokohama.js 205/55R16 215/55R17
  *   node scripts/scrape-yokohama.js --headed
  *   node scripts/scrape-yokohama.js --headed --keep-open 205/55R16
+ *   node scripts/scrape-yokohama.js --prices-only
  *
  * Then Admin → Tyre prices → Upload new price data → choose:
  *   exports/yokohama-tyre-upload.zip
@@ -37,6 +38,7 @@ const {
 const args = process.argv.slice(2);
 const headed = args.includes("--headed");
 const keepOpen = args.includes("--keep-open");
+const pricesOnly = args.includes("--prices-only");
 const sizes = args.filter((a) => !a.startsWith("--"));
 const username = String(process.env.YOKOHAMA_USERNAME || process.env.YOKOHAMA_EMAIL || "").trim();
 const password = String(process.env.YOKOHAMA_PASSWORD || "");
@@ -51,7 +53,11 @@ if (!username || !password) {
   const outDir = path.join(__dirname, "..", "exports");
   fs.mkdirSync(outDir, { recursive: true });
   // If you still see "(N with photos)" and only a JSON file (no zip), you are on old code — git pull / checkout the photo branch.
-  console.log("Yokohama scrape v3 — expand rows + local photos + zip upload");
+  console.log(
+    pricesOnly
+      ? "Yokohama scrape v4 — prices only (reset each size) + zip upload"
+      : "Yokohama scrape v4 — prices first, reset each size, then photos + zip upload"
+  );
   const sizeList = sizes.length ? sizes : DEFAULT_SIZES;
   const { rows, raw, apiSamples, pictures = [], lastError, sizesTried = sizeList } = await scrapeYokohama({
     username,
@@ -60,6 +66,7 @@ if (!username || !password) {
     headed,
     keepOpen,
     screenshotDir: outDir,
+    capturePhotos: !pricesOnly,
     log: (msg) => console.log(msg),
   });
   const scrapedOn = new Date().toISOString().slice(0, 10);
