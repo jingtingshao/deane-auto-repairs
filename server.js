@@ -11373,31 +11373,58 @@ async function parseTyrePriceUploadFile(file) {
     throw err;
   }
 
-  const pictureBuffers = [];
+  const byKey = new Map();
+  const rememberPic = (brand, pattern, buffer) => {
+    const b = String(brand || "").trim();
+    const p = String(pattern || "").trim();
+    if (!b || !p || !buffer?.length) return;
+    byKey.set(`${b}|${p}`.toLowerCase(), { brand: b, pattern: p, buffer });
+  };
+
   const listed = Array.isArray(payload.pictures) ? payload.pictures : [];
+  const zipEntries = Object.entries(zip.files).map(([name, entry]) => [
+    String(name || "").replace(/\\/g, "/"),
+    entry,
+  ]);
+  const findEntry = (rel) => {
+    const want = String(rel || "").replace(/^\/+/, "").replace(/\\/g, "/");
+    const base = want.split("/").pop();
+    for (const [name, entry] of zipEntries) {
+      if (entry.dir) continue;
+      if (name === want || name.endsWith(`/${want}`) || name.split("/").pop() === base) return entry;
+    }
+    return null;
+  };
+
   for (const pic of listed) {
     const rel = String(pic?.file || "").replace(/^\/+/, "").replace(/\\/g, "/");
     if (!pic?.brand || !pic?.pattern || !rel) continue;
-    const entry = zip.file(rel) || zip.file(rel.split("/").pop());
-    if (!entry || entry.dir) continue;
-    pictureBuffers.push({
-      brand: String(pic.brand).trim(),
-      pattern: String(pic.pattern).trim(),
-      buffer: await entry.async("nodebuffer"),
-    });
+    const entry = findEntry(rel);
+    if (!entry) continue;
+    rememberPic(pic.brand, pic.pattern, await entry.async("nodebuffer"));
   }
-  // Also pick up any loose yokohama-images/* not listed in pictures[].
-  if (!pictureBuffers.length) {
-    for (const [entryName, entry] of Object.entries(zip.files)) {
-      if (entry.dir || !/yokohama-images\/.+\.(webp|png|jpe?g)$/i.test(entryName)) continue;
-      const base = entryName.split("/").pop().replace(/\.[^.]+$/, "");
-      const parts = base.split("-");
-      if (parts.length < 2) continue;
-      pictureBuffers.push({
-        brand: "Yokohama",
-        pattern: parts.slice(1).join(" ").replace(/\b\w/g, (c) => c.toUpperCase()),
-        buffer: await entry.async("nodebuffer"),
-      });
+
+  // Always also pick up yokohama-images/* (covers missing pictures[] rows / Windows paths).
+  for (const [entryName, entry] of zipEntries) {
+    if (entry.dir || !/(^|\/)yokohama-images\/[^/]+\.(webp|png|jpe?g)$/i.test(entryName)) continue;
+    const base = entryName.split("/").pop().replace(/\.[^.]+$/, "");
+    const parts = base.split("-").filter(Boolean);
+    if (parts.length < 2) continue;
+    const patternGuess = parts.slice(1).join(" ");
+    rememberPic("Yokohama", patternGuess, await entry.async("nodebuffer"));
+  }
+
+  const pictureBuffers = [...byKey.values()];
+  // Empty rows + image files ⇒ pictures-only even if the flag was missing.
+  if ((!Array.isArray(payload.rows) || !payload.rows.length) && pictureBuffers.length) {
+    payload.picturesOnly = true;
+    payload.merge = false;
+    if (!listed.length) {
+      payload.pictures = pictureBuffers.map((p) => ({
+        brand: p.brand,
+        pattern: p.pattern,
+        file: `yokohama-images/${p.brand}-${p.pattern}.webp`.toLowerCase().replace(/\s+/g, "-"),
+      }));
     }
   }
   return { payload, pictureBuffers };
@@ -11702,6 +11729,14 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
         return res.status(400).json({ error: "That pictures-only zip has no image files inside." });
       }
       await savePictures();
+      publicTyreHttpCache = { sig: "", json: "", gzip: null };
+      if (!picturesSaved) {
+        return res.status(400).json({
+          error:
+            "No tyre pictures could be saved." +
+            (pictureErrors.length ? ` ${pictureErrors.slice(0, 3).join("; ")}` : ""),
+        });
+      }
       return res.json({
         picturesOnly: true,
         rowCount: readTyrePriceRows().length,
