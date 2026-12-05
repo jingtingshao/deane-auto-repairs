@@ -251,35 +251,44 @@ async function openSearchTyres(page) {
 }
 
 async function ensureLoggedIn(page, { username, password }) {
+  // Land on WebOrder; COSTAR shows User Name / Password when the session is empty.
   await page.goto(YOKOHAMA + "/WebOrder/", { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
-  await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(1000);
+  if (!(await page.locator('input[type="password"]:visible').count())) {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+    await page.waitForTimeout(800);
+  }
 
   const passwordBox = page.locator('input[type="password"]:visible').first();
   if (await passwordBox.count()) {
-    // Prefer real login fields; never use hidden inputs like UserRequestedUx.
-    const userCandidates = [
-      'input[name="Username"]:visible',
-      'input[name="UserName"]:visible',
-      'input[name="username"]:visible',
-      'input[name="Account"]:visible',
-      'input[name="account"]:visible',
-      'input[name="AccountNumber"]:visible',
-      'input[id="Username"]:visible',
-      'input[id="UserName"]:visible',
-      'input[type="email"]:visible',
-      'input[type="text"]:visible',
-      'input[type="number"]:visible',
-    ];
-    let userBox = null;
-    for (const sel of userCandidates) {
-      const loc = page.locator(sel).first();
-      if (await loc.count()) {
-        userBox = loc;
-        break;
+    // COSTAR login: labelled "User Name" + "Password" + "Login".
+    let userBox = page.getByLabel(/user\s*name/i).first();
+    if (!(await userBox.count())) {
+      userBox = page.getByPlaceholder(/user\s*name|account|username/i).first();
+    }
+    if (!(await userBox.count())) {
+      const userCandidates = [
+        'input[name="Username"]:visible',
+        'input[name="UserName"]:visible',
+        'input[name="username"]:visible',
+        'input[name="Account"]:visible',
+        'input[name="account"]:visible',
+        'input[name="AccountNumber"]:visible',
+        'input[id="Username"]:visible',
+        'input[id="UserName"]:visible',
+        'input[type="email"]:visible',
+        'input[type="text"]:visible',
+        'input[type="number"]:visible',
+      ];
+      for (const sel of userCandidates) {
+        const loc = page.locator(sel).first();
+        if (await loc.count()) {
+          userBox = loc;
+          break;
+        }
       }
     }
-    if (!userBox) {
+    if (!(await userBox.count())) {
       const names = await page.locator("input").evaluateAll((els) =>
         els.map((el) => ({
           type: el.type,
@@ -293,43 +302,49 @@ async function ensureLoggedIn(page, { username, password }) {
 
     await userBox.click({ timeout: 10_000 });
     await userBox.fill("");
-    await userBox.fill(String(username));
+    await userBox.pressSequentially(String(username), { delay: 30 });
     await passwordBox.click();
     await passwordBox.fill("");
-    await passwordBox.fill(String(password));
-    const submit = page
-      .locator('button[type="submit"]:visible, input[type="submit"]:visible')
-      .or(page.getByRole("button", { name: /log\s*in|sign\s*in|submit/i }))
-      .first();
-    if (await submit.count()) await submit.click();
-    else await passwordBox.press("Enter");
+    await passwordBox.pressSequentially(String(password), { delay: 30 });
 
-    // Portal is slow / Angular — wait for login to clear, not a fixed 1s.
-    try {
-      await Promise.race([
-        page.locator('input[type="password"]:visible').waitFor({ state: "hidden", timeout: 25_000 }),
-        page.getByText(/SEARCH TYRES|Tyre Search|Quick Size/i).first().waitFor({ state: "visible", timeout: 25_000 }),
-        page.waitForURL(/WebOrder/i, { timeout: 25_000 }),
+    const loginBtn = page
+      .getByRole("button", { name: /^log\s*in$/i })
+      .or(page.locator('input[type="submit"][value*="Log" i]:visible'))
+      .or(page.locator('button[type="submit"]:visible, input[type="submit"]:visible'))
+      .first();
+    if (await loginBtn.count()) {
+      await Promise.all([
+        page.waitForLoadState("domcontentloaded").catch(() => {}),
+        loginBtn.click(),
       ]);
-    } catch {
-      /* fall through to check below */
+    } else {
+      await passwordBox.press("Enter");
     }
-    await page.waitForLoadState("domcontentloaded").catch(() => {});
-    await page.waitForTimeout(800);
+
+    // Do NOT treat "still on /WebOrder" as success — the login page is already there.
+    try {
+      await page.locator('input[type="password"]:visible').waitFor({ state: "hidden", timeout: 30_000 });
+    } catch {
+      /* still on login — checked below */
+    }
+    await page.getByText(/SEARCH TYRES|Tyre Search|Quick Size/i).first().waitFor({ state: "visible", timeout: 8_000 }).catch(() => {});
+    await page.waitForTimeout(500);
   }
 
   if (await page.locator('input[type="password"]:visible').count()) {
     const hint = await page.evaluate(() => {
       const body = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 280);
       const err =
-        [...document.querySelectorAll(".validation-summary-errors, .error, .alert, [class*='error'], [class*='Error']")]
+        [...document.querySelectorAll(".validation-summary-errors, .error, .alert, [class*='error'], [class*='Error'], [class*='invalid']")]
           .map((el) => (el.innerText || "").trim())
           .filter(Boolean)[0] || "";
-      return { url: location.href, title: document.title, err, body };
+      const userVal = document.querySelector('input[type="text"], input[type="email"], input:not([type])')?.value || "";
+      return { url: location.href, title: document.title, err, body, userLen: String(userVal).length };
     });
     const detail = hint.err || hint.body;
     throw new Error(
       `Yokohama login failed — check YOKOHAMA_USERNAME / YOKOHAMA_PASSWORD in .env` +
+        ` (user length ${String(username).length}, filled field length ${hint.userLen})` +
         ` (page: ${hint.title || hint.url})` +
         (detail ? ` — ${detail}` : "") +
         `. Retry with: node scripts\\scrape-yokohama.js --headed --keep-open 205/55R16`
