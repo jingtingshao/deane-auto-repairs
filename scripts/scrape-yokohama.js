@@ -52,10 +52,11 @@ if (!username || !password) {
   fs.mkdirSync(outDir, { recursive: true });
   // If you still see "(N with photos)" and only a JSON file (no zip), you are on old code — git pull / checkout the photo branch.
   console.log("Yokohama scrape v3 — expand rows + local photos + zip upload");
-  const { rows, raw, apiSamples, pictures = [], lastError } = await scrapeYokohama({
+  const sizeList = sizes.length ? sizes : DEFAULT_SIZES;
+  const { rows, raw, apiSamples, pictures = [], lastError, sizesTried = sizeList } = await scrapeYokohama({
     username,
     password,
-    sizes: sizes.length ? sizes : DEFAULT_SIZES,
+    sizes: sizeList,
     headed,
     keepOpen,
     screenshotDir: outDir,
@@ -71,12 +72,6 @@ if (!username || !password) {
       JSON.stringify(apiSamples.slice(0, 40), null, 2)
     );
   }
-  let zipFile = null;
-  try {
-    zipFile = await writeUploadZip({ outDir, payload, pictures });
-  } catch (err) {
-    console.log(`Zip failed: ${err.message}`);
-  }
   const sample = rows.find((r) => r.size === "205/55R16") || rows[0];
   const withPhoto = rows.filter((r) => r.image).length;
   console.log(
@@ -89,6 +84,24 @@ if (!username || !password) {
     );
   }
   console.log(`Wrote ${outFile}`);
+
+  // A thin scrape must not overwrite a good zip — uploading it would wipe Yokohama in Admin.
+  const tried = Array.isArray(sizesTried) ? sizesTried.length : sizeList.length;
+  if (rows.length < 20 && tried >= 10) {
+    console.error(
+      `REFUSING zip: only ${rows.length} priced rows for ${tried} sizes. ` +
+        `Do not upload this — re-run until you get ~60+ rows (earlier full scrapes were ~62).`
+    );
+    console.log("Screenshots (if any) are in exports\\yokohama-*.png");
+    process.exit(2);
+  }
+
+  let zipFile = null;
+  try {
+    zipFile = await writeUploadZip({ outDir, payload, pictures });
+  } catch (err) {
+    console.log(`Zip failed: ${err.message}`);
+  }
   if (zipFile) console.log(`Wrote ${zipFile}`);
   console.log("Screenshots (if any) are in exports\\yokohama-*.png");
   console.log(

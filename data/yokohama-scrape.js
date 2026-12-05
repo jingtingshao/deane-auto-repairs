@@ -1218,53 +1218,13 @@ async function scrapeYokohama({
       try {
         await searchSize(page, size);
         await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
-        // Compact list hides thumbs — switch to grid/detail and/or expand rows.
-        await preferPictureView(page, log);
-        await expandResultRows(page, log);
-        await waitForProductImages(page, 1, 4_000);
-        const pageImgs = await countProductImages(page);
-        log(`  page product imgs: ${pageImgs}; api image skus: ${imageBySku.size}`);
 
-        // Harvest SKU→URL from visible thumbs BEFORE Get Cost re-renders rows.
-        const visibleImgs = await harvestVisibleProductImages(page);
-        for (const [sku, url] of Object.entries(visibleImgs)) {
-          if (url) imageBySku.set(String(sku).toUpperCase(), url);
-        }
-
-        // Grab photos while expanded thumbs are still on screen (incl. unpriced rows).
-        let preCostRows = await readResultRows(page);
-        for (const r of preCostRows) {
-          if (!r.image && r.sku) {
-            const fromMap =
-              visibleImgs[String(r.sku).toUpperCase()] ||
-              imageBySku.get(String(r.sku).toUpperCase());
-            if (fromMap) r.image = fromMap;
-          }
-        }
-        if (screenshotDir && preCostRows.length) {
-          const batch = await downloadLocalPictures({
-            page,
-            rawRows: preCostRows,
-            imageBySku,
-            outDir: screenshotDir,
-            log,
-            existingKeys: pictureKeys,
-          });
-          const byKey = new Map(pictures.map((p) => [`${p.brand}|${p.pattern}`.toLowerCase(), p]));
-          for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
-          pictures = [...byKey.values()];
-        }
-
+        // Prices first in compact list (expand/picture toggles can break Get Cost).
         await revealAllCosts(page);
-        // Re-expand if Get Cost collapsed detail panels.
-        await expandResultRows(page, log);
-        await waitForProductImages(page, 1, 2_500);
         const found = await readResultRows(page);
         for (const r of found) {
           if (!r.image && r.sku) {
-            const fromApi =
-              visibleImgs[String(r.sku).toUpperCase()] ||
-              imageBySku.get(String(r.sku).toUpperCase());
+            const fromApi = imageBySku.get(String(r.sku).toUpperCase());
             if (fromApi) r.image = fromApi;
           }
           const key = `${r.sku}|${r.size}|${r.cost}`;
@@ -1272,10 +1232,36 @@ async function scrapeYokohama({
           seen.add(key);
           raw.push({ ...r, searched: size });
         }
-        const withImg = found.filter((r) => r.image).length;
-        log(`  ${found.length} row(s), ${withImg} with photo URLs; ${pictures.length} local pattern photo(s)`);
+        log(`  ${found.length} priced/raw row(s) after Get Cost`);
 
-        // Catch any new patterns that only appeared after cost reveal.
+        // Then reveal DESCRIPTION thumbs (grid/detail or expand) and save photos.
+        await preferPictureView(page, log);
+        await expandResultRows(page, log);
+        await waitForProductImages(page, 1, 4_000);
+        const pageImgs = await countProductImages(page);
+        log(`  page product imgs: ${pageImgs}; api image skus: ${imageBySku.size}`);
+
+        const visibleImgs = await harvestVisibleProductImages(page);
+        for (const [sku, url] of Object.entries(visibleImgs)) {
+          if (url) imageBySku.set(String(sku).toUpperCase(), url);
+        }
+        for (const r of found) {
+          if (!r.image && r.sku) {
+            const fromMap =
+              visibleImgs[String(r.sku).toUpperCase()] ||
+              imageBySku.get(String(r.sku).toUpperCase());
+            if (fromMap) r.image = fromMap;
+          }
+        }
+        // Keep image URLs on the raw rows we already queued for this size.
+        for (const r of raw) {
+          if (r.searched !== size || r.image || !r.sku) continue;
+          const fromMap =
+            visibleImgs[String(r.sku).toUpperCase()] ||
+            imageBySku.get(String(r.sku).toUpperCase());
+          if (fromMap) r.image = fromMap;
+        }
+
         if (screenshotDir && found.length) {
           const batch = await downloadLocalPictures({
             page,
@@ -1289,6 +1275,8 @@ async function scrapeYokohama({
           for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
           pictures = [...byKey.values()];
         }
+        const withImg = found.filter((r) => r.image).length;
+        log(`  ${withImg} with photo URLs; ${pictures.length} local pattern photo(s) total`);
       } catch (err) {
         lastError = err;
         log(`  failed: ${err.message}`);

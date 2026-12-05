@@ -11682,6 +11682,29 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
         return res.status(400).json({ error: "Merge upload needs supplier names on each row." });
       }
       const oldRows = readTyrePriceRows();
+      // Guard: a thin merge (e.g. 2 Yokohama rows) must not replace a large existing supplier list.
+      const oldBySupplier = {};
+      for (const r of oldRows) {
+        if (!r?.supplier) continue;
+        oldBySupplier[r.supplier] = (oldBySupplier[r.supplier] || 0) + 1;
+      }
+      const newBySupplier = {};
+      for (const r of rows) {
+        if (!r?.supplier) continue;
+        newBySupplier[r.supplier] = (newBySupplier[r.supplier] || 0) + 1;
+      }
+      for (const supplier of fresh) {
+        const prev = oldBySupplier[supplier] || 0;
+        const next = newBySupplier[supplier] || 0;
+        if (prev >= 20 && next < prev * 0.5) {
+          return res.status(400).json({
+            error:
+              `That merge only has ${next} ${supplier} tyre${next === 1 ? "" : "s"}, ` +
+              `but the shop already has ${prev}. Re-scrape the full list before uploading, ` +
+              `or the thin file would wipe most ${supplier} prices.`,
+          });
+        }
+      }
       const state = readTyrePriceState();
       rows = [...oldRows.filter((r) => !fresh.has(r.supplier)), ...rows];
       sources = [
