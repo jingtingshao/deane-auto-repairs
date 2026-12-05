@@ -6,16 +6,29 @@ require("dotenv").config(
 
 const path = require("path");
 const fs = require("fs");
+const zlib = require("zlib");
 const express = require("express");
 const multer = require("multer");
-const pdfParseModule = require("pdf-parse");
-const Tesseract = require("tesseract.js");
+const invoiceOcr = require("./data/invoice-ocr");
 let sharp = null;
 try {
   sharp = require("sharp");
 } catch {
   sharp = null;
 }
+if (sharp) {
+  // Render starter is 512MB — don't let libvips cache decoded photos.
+  sharp.cache(false);
+  sharp.concurrency(1);
+}
+const invoiceReader = invoiceOcr.createInvoiceOcr({
+  loadTesseract: () => {
+    invoiceOcr.installWorkerMemoryCap();
+    return require("tesseract.js");
+  },
+  prepare: (buffer) => invoiceOcr.prepareInvoiceImage(sharp, buffer),
+  log: (message) => console.log(message),
+});
 const nodemailer = require("nodemailer");
 const { randomUUID, randomBytes, createHash, timingSafeEqual } = require("crypto");
 const { AsyncLocalStorage } = require("async_hooks");
@@ -36,6 +49,7 @@ const aaBatteries = require("./data/aa-batteries");
 const vitoraTyres = require("./data/vitora-tyres");
 const my2016SparkPlugs = require("./data/my2016-spark-plugs");
 const my2016Filters = require("./data/my2016-filters");
+const my2016Batteries = require("./data/my2016-batteries");
 const topstarBrakePads = require("./data/topstar-brake-pads");
 const supplierProfiles = require("./data/supplier-profiles");
 const supplierNames = require("./data/supplier-names");
@@ -76,14 +90,6 @@ const tyreSuppliersLib = require("./data/tyre-suppliers");
 const tyreImagesLib = require("./data/tyre-images");
 
 const PORT = Number(process.env.PORT) || 5173;
-const pdfParseLegacy =
-  typeof pdfParseModule === "function"
-    ? pdfParseModule
-    : typeof pdfParseModule?.default === "function"
-      ? pdfParseModule.default
-      : null;
-const PDFParseClass =
-  typeof pdfParseModule?.PDFParse === "function" ? pdfParseModule.PDFParse : null;
 const KNOWN_WEAK_PINS = new Set(["deane123", "12345678", "password", "admin", "1234", "0000"]);
 
 function isProduction() {
@@ -2422,104 +2428,96 @@ function parseSupplierInvoiceText(rawText, options = {}) {
   };
 }
 
-async function extractTextFromImportFile(file) {
-  if (!file?.buffer?.length) return "";
-  if (file.mimetype === "application/pdf") {
-    if (pdfParseLegacy) {
-      const parsed = await pdfParseLegacy(file.buffer);
-      return String(parsed?.text || "").trim();
-    }
-    if (PDFParseClass) {
-      const parser = new PDFParseClass({ data: file.buffer });
-      try {
-        const result = await parser.getText();
-        return String(result?.text || "").trim();
-      } finally {
-        await parser.destroy().catch(() => {});
-      }
-    }
-    if (!pdfParseLegacy && !PDFParseClass) {
-      const err = new Error("PDF parser is not available on this server.");
-      err.status = 500;
-      throw err;
+function readUploadBytes(file) {
+  if (file?.buffer?.length) return file.buffer;
+  if (file?.path) {
+    try {
+      return fs.readFileSync(file.path);
+    } catch (err) {
+      console.error("Could not read invoice upload:", err.message);
     }
   }
-  if (file.mimetype.startsWith("image/")) {
-    return ocrInvoiceImage(file.buffer);
+  return Buffer.alloc(0);
+}
+
+async function pdfInvoiceText(buffer) {
+  const pdfParseModule = require("pdf-parse");
+  const pdfParseLegacy =
+    typeof pdfParseModule === "function"
+      ? pdfParseModule
+      : typeof pdfParseModule?.default === "function"
+        ? pdfParseModule.default
+        : null;
+  const PDFParseClass =
+    typeof pdfParseModule?.PDFParse === "function" ? pdfParseModule.PDFParse : null;
+  if (pdfParseLegacy) {
+    const parsed = await pdfParseLegacy(buffer);
+    return String(parsed?.text || "").trim();
+  }
+  if (!PDFParseClass) {
+    const err = new Error("PDF parser is not available on this server.");
+    err.status = 500;
+    throw err;
+  }
+  const parser = new PDFParseClass({
+    data: buffer,
+    disableAutoFetch: true,
+    disableStream: true,
+    isEvalSupported: false,
+  });
+  try {
+    const result = await parser.getText({ first: 1, last: 12 });
+    return String(result?.text || "").trim();
+  } finally {
+    await parser.destroy().catch(() => {});
+  }
+}
+
+async function extractTextFromImportFile(file) {
+  const buffer = readUploadBytes(file);
+  if (!buffer.length) return "";
+  if (file.mimetype === "application/pdf") {
+    return invoiceReader.run(() => pdfInvoiceText(buffer));
+  }
+  if (String(file.mimetype || "").startsWith("image/")) {
+    return invoiceReader.recognize(buffer);
   }
   return "";
 }
 
-async function prepareInvoiceImageForOcr(buffer) {
-  if (!sharp) return buffer;
-  try {
-    const base = sharp(buffer, { failOn: "none" }).rotate();
-    const meta = await base.metadata();
-    const longSide = Math.max(Number(meta.width) || 0, Number(meta.height) || 0);
-    const target = longSide && longSide < 2400 ? 2400 : Math.min(longSide || 3600, 3600);
-    return await base
-      .resize({ width: target, height: target, fit: "inside", withoutEnlargement: false })
-      .grayscale()
-      .normalize()
-      .sharpen()
-      .png()
-      .toBuffer();
-  } catch (err) {
-    console.warn("Invoice image preprocessing skipped:", err.message);
-    return buffer;
-  }
+function isOcrTempPath(filePath) {
+  if (!filePath) return false;
+  const root = path.resolve(invoiceOcr.ocrTempDir());
+  const resolved = path.resolve(filePath);
+  const rel = path.relative(root, resolved);
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
-const INVOICE_OCR_TIMEOUT_MS = 90 * 1000;
-
-async function ocrInvoiceImage(buffer) {
-  const prepared = await prepareInvoiceImageForOcr(buffer);
-  const cachePath = path.join(require("os").tmpdir(), "deane-tesseract");
-  fs.mkdirSync(cachePath, { recursive: true });
-  let worker = null;
-  let timedOut = false;
-  let timer = null;
-  const run = (async () => {
-    worker = await Tesseract.createWorker("eng", 1, { logger: () => {}, cachePath });
-    if (timedOut) return "";
-    await worker.setParameters({
-      tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK,
-      preserve_interword_spaces: "1",
-    });
-    const result = await worker.recognize(prepared, { rotateAuto: true });
-    return String(result?.data?.text || "").trim();
-  })();
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      reject(new Error(`no text after ${INVOICE_OCR_TIMEOUT_MS / 1000}s`));
-    }, INVOICE_OCR_TIMEOUT_MS);
-  });
-  try {
-    return await Promise.race([run, timeout]);
-  } catch (err) {
-    const unreadable = new Error(`Invoice photo could not be read: ${err.message}`);
-    unreadable.code = "OCR_UNREADABLE";
-    throw unreadable;
-  } finally {
-    clearTimeout(timer);
-    run
-      .catch(() => {})
-      .finally(() => worker?.terminate().catch(() => {}));
-    if (timedOut) worker?.terminate().catch(() => {});
+function discardOcrUploads(files) {
+  for (const file of files || []) {
+    if (!isOcrTempPath(file?.path)) continue;
+    fs.unlink(file.path, () => {});
   }
 }
 
 function saveImportFileToUploads(file) {
-  if (!file?.buffer) return "";
-  const mime = String(file.mimetype || "");
+  const mime = String(file?.mimetype || "");
   const ext =
     UPLOAD_MIME_EXT[mime] ||
     (mime === "application/pdf" ? ".pdf" : mime.startsWith("image/") ? ".jpg" : "");
   if (!ext) return "";
   const filename = `${Date.now()}-${randomUUID().slice(0, 8)}${ext}`;
-  fs.writeFileSync(path.join(UPLOADS_DIR, filename), file.buffer);
-  return `/uploads/${filename}`;
+  const dest = path.join(UPLOADS_DIR, filename);
+  if (file?.buffer?.length) {
+    fs.writeFileSync(dest, file.buffer);
+    file.buffer = null;
+    return `/uploads/${filename}`;
+  }
+  if (file?.path && fs.existsSync(file.path)) {
+    fs.copyFileSync(file.path, dest);
+    return `/uploads/${filename}`;
+  }
+  return "";
 }
 
 async function readSupplierInvoicePages(files, supplierHint = "", continuation = false) {
@@ -5308,6 +5306,19 @@ function clearLoginFailures(ip) {
   loginAttempts.delete(ip);
 }
 
+function pruneLoginAttempts() {
+  const now = Date.now();
+  for (const [ip, row] of loginAttempts) {
+    if (!row) {
+      loginAttempts.delete(ip);
+      continue;
+    }
+    if (row.blockedUntil && row.blockedUntil > now) continue;
+    if (row.windowStart && now - row.windowStart <= LOGIN_WINDOW_MS) continue;
+    loginAttempts.delete(ip);
+  }
+}
+
 function patchById(readFn, writeFn, id, patcher) {
   const rows = readFn();
   const index = rows.findIndex((row) => row && row.id === id);
@@ -5370,7 +5381,13 @@ const invoiceEvidenceUpload = multer({
 const SUPPLIER_INVOICE_MAX_PAGES = 8;
 const SUPPLIER_INVOICE_RAW_TEXT_MAX = 40000;
 const ocrImportUpload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, invoiceOcr.ocrTempDir()),
+    filename: (_req, file, cb) => {
+      const ext = UPLOAD_MIME_EXT[file.mimetype] || (file.mimetype === "application/pdf" ? ".pdf" : ".img");
+      cb(null, `${Date.now()}-${randomUUID().slice(0, 8)}${ext}`);
+    },
+  }),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (!OCR_IMPORT_MIME.has(file.mimetype)) {
@@ -5534,6 +5551,7 @@ app.get("/api/health", (_req, res) => {
     siteLocked: Boolean(SITE_PIN),
     googleReviewConfigured: reviewConfigured(),
     gitCommit: gitCommit ? gitCommit.slice(0, 7) : null,
+    memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
   });
 });
 
@@ -6748,7 +6766,7 @@ app.get("/api/admin/backup.zip", requireOwnerAdmin, async (_req, res) => {
 
 app.post("/api/admin/backup", requireOwnerAdmin, async (_req, res) => {
   try {
-    const result = await driveBackup.runBackup({
+    const result = await driveBackup.runBackupIsolated({
       dataDir: DATA_DIR,
       uploadsDir: UPLOADS_DIR,
       reason: "manual",
@@ -10126,8 +10144,9 @@ app.post(
     { name: "files", maxCount: SUPPLIER_INVOICE_MAX_PAGES },
   ]),
   async (req, res) => {
+    let files = [];
     try {
-      const files = [...(req.files?.file || []), ...(req.files?.files || [])].slice(
+      files = [...(req.files?.file || []), ...(req.files?.files || [])].slice(
         0,
         SUPPLIER_INVOICE_MAX_PAGES
       );
@@ -10236,6 +10255,8 @@ app.post(
     } catch (err) {
       console.error("Could not import supplier invoice file:", err);
       res.status(err.status || 400).json({ error: err.message || "Failed to import file." });
+    } finally {
+      discardOcrUploads(files);
     }
   }
 );
@@ -10245,8 +10266,9 @@ app.post(
   requireOwnerAdmin,
   ocrImportUpload.array("files", SUPPLIER_INVOICE_MAX_PAGES),
   async (req, res) => {
+    let files = [];
     try {
-      const files = req.files || [];
+      files = req.files || [];
       if (!files.length) return res.status(400).json({ error: "No file uploaded" });
       const existing = readSupplierInvoices().find((row) => row.id === req.params.invoiceId);
       if (!existing) return res.status(404).json({ error: "Supplier invoice not found" });
@@ -10323,6 +10345,8 @@ app.post(
     } catch (err) {
       console.error("Could not add supplier invoice pages:", err);
       res.status(err.status || 400).json({ error: err.message || "Failed to read pages." });
+    } finally {
+      discardOcrUploads(files);
     }
   }
 );
@@ -11402,24 +11426,67 @@ function writeTyrePriceState(state) {
   writeJsonArray(TYRE_PRICE_SETTINGS_FILE, [state]);
 }
 
+function fileSig(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+let publishedTyreCache = { sig: "", value: null };
+
 function readPublishedTyrePrices() {
-  return readJsonArray(TYRE_PRICES_PUBLIC_FILE, "website tyre prices")[0] || null;
+  const sig = fileSig(TYRE_PRICES_PUBLIC_FILE);
+  if (publishedTyreCache.sig === sig) return publishedTyreCache.value;
+  if (sig === "missing") {
+    publishedTyreCache = { sig, value: null };
+    return null;
+  }
+  const value = readJsonArray(TYRE_PRICES_PUBLIC_FILE, "website tyre prices")[0] || null;
+  publishedTyreCache = { sig, value };
+  return value;
+}
+
+let publicTyreHttpCache = { sig: "", json: "", gzip: null };
+
+function publicTyreHttpBody() {
+  const sig = [
+    fileSig(TYRE_PRICES_PUBLIC_FILE),
+    fileSig(INVENTORY_FILE),
+    fileSig(path.join(DATA_DIR, "tyre-images.json")),
+  ].join("|");
+  if (publicTyreHttpCache.sig === sig && publicTyreHttpCache.json) return publicTyreHttpCache;
+  const published = readPublishedTyrePrices();
+  if (!published) {
+    publicTyreHttpCache = { sig, json: "", gzip: null };
+    return publicTyreHttpCache;
+  }
+  const stockFor = tyrePricesLib.workshopTyreStock(readInventoryItems());
+  const json = JSON.stringify(tyreImages.attach(tyrePricesLib.withAvailability(published, stockFor)));
+  let gzip = null;
+  try {
+    gzip = zlib.gzipSync(json);
+  } catch (err) {
+    console.error("Tyre price gzip failed:", err.message);
+  }
+  publicTyreHttpCache = { sig, json, gzip };
+  return publicTyreHttpCache;
 }
 
 app.get("/api/public/tyre-prices", (req, res) => {
   try {
-    const published = readPublishedTyrePrices();
-    if (!published) return res.status(404).json({ error: "No tyre prices published yet" });
-    const stockFor = tyrePricesLib.workshopTyreStock(readInventoryItems());
-    const body = JSON.stringify(tyreImages.attach(tyrePricesLib.withAvailability(published, stockFor)));
+    const cached = publicTyreHttpBody();
+    if (!cached.json) return res.status(404).json({ error: "No tyre prices published yet" });
     res.setHeader("Cache-Control", "public, max-age=60");
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Vary", "Accept-Encoding");
-    if (/\bgzip\b/.test(String(req.headers["accept-encoding"] || ""))) {
+    if (cached.gzip && /\bgzip\b/.test(String(req.headers["accept-encoding"] || ""))) {
       res.setHeader("Content-Encoding", "gzip");
-      return res.end(require("zlib").gzipSync(body));
+      return res.end(cached.gzip);
     }
-    res.end(body);
+    res.end(cached.json);
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
   }
@@ -12043,6 +12110,11 @@ try {
   console.error("Could not import My2016 consignment air filters:", err);
 }
 try {
+  runStockImportOnce(my2016Batteries.IMPORT_ID, my2016Batteries.applyToStock);
+} catch (err) {
+  console.error("Could not import My2016 consignment batteries:", err);
+}
+try {
   runStockImportOnce(topstarBrakePads.IMPORT_ID, topstarBrakePads.applyToStock);
 } catch (err) {
   console.error("Could not import Topstar consignment brake pads:", err);
@@ -12087,6 +12159,15 @@ try {
 } catch (err) {
   console.error("Could not reprice stock tyres:", err);
 }
+
+const memorySweep = setInterval(() => {
+  pruneAdminSessions();
+  pruneSiteSessions();
+  pruneLoginAttempts();
+  invoiceOcr.sweepOcrTemp();
+}, 10 * 60 * 1000);
+if (typeof memorySweep.unref === "function") memorySweep.unref();
+invoiceOcr.sweepOcrTemp();
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Deane Auto Repairs running at http://localhost:${PORT}`);

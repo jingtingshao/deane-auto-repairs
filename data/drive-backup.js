@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const { google } = require("googleapis");
+const { spawn } = require("child_process");
 const archiver = require("archiver");
 const { todayIso, nowIso } = require("./nz-time");
 
@@ -87,7 +87,12 @@ function getConfig() {
   return { folderId, oauth, keep, hourNz, includePhotos };
 }
 
+function loadGoogleApis() {
+  return require("googleapis").google;
+}
+
 function createOAuthClient(oauth) {
+  const google = loadGoogleApis();
   const client = new google.auth.OAuth2(oauth.clientId, oauth.clientSecret);
   client.setCredentials({ refresh_token: oauth.refreshToken });
   return client;
@@ -95,7 +100,7 @@ function createOAuthClient(oauth) {
 
 async function createDriveClient(oauth) {
   const auth = createOAuthClient(oauth);
-  return google.drive({ version: "v3", auth });
+  return loadGoogleApis().drive({ version: "v3", auth });
 }
 
 function zipWorkshopData({ dataDir, uploadsDir, includePhotos }) {
@@ -251,6 +256,56 @@ function aucklandHour(date = new Date()) {
   return hour === 24 ? 0 : hour;
 }
 
+/** Upload from a short-lived process so the Drive client is not kept in the web server. */
+function runBackupIsolated({ dataDir, uploadsDir, reason = "manual" }) {
+  if (!backupConfigured()) {
+    const err = new Error(
+      "Google Drive backup is not configured. Add GOOGLE_DRIVE_FOLDER_ID, GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REFRESH_TOKEN. Run: npm run backup:auth"
+    );
+    err.status = 503;
+    return Promise.reject(err);
+  }
+
+  const resultPath = path.join(os.tmpdir(), `deane-backup-result-${process.pid}-${Date.now()}.json`);
+  const script = path.join(__dirname, "drive-backup-cli.js");
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["--max-old-space-size=192", script, dataDir, uploadsDir, reason, resultPath],
+      { env: process.env, stdio: ["ignore", "pipe", "pipe"] }
+    );
+    let errText = "";
+    child.stdout.resume();
+    child.stderr.on("data", (chunk) => {
+      errText = (errText + chunk.toString()).slice(-2000);
+    });
+    const killer = setTimeout(() => child.kill("SIGKILL"), 10 * 60 * 1000);
+    if (typeof killer.unref === "function") killer.unref();
+    let settled = false;
+    const finish = (error, status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killer);
+      fs.unlink(resultPath, () => {});
+      if (error) reject(error);
+      else resolve(status);
+    };
+    child.on("error", (err) => finish(err));
+    child.on("close", (code) => {
+      let status = null;
+      try {
+        status = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+      } catch {
+        status = null;
+      }
+      if (status?.ok) return finish(null, status);
+      const error = new Error(status?.error || errText.trim() || `Backup exited ${code}`);
+      error.status = 502;
+      finish(error);
+    });
+  });
+}
+
 function startBackupScheduler({ dataDir, uploadsDir }) {
   // A local copy of the server would upload its own (test) data and push real backups out of the folder.
   if (!process.env.RENDER) {
@@ -279,7 +334,7 @@ function startBackupScheduler({ dataDir, uploadsDir }) {
     }
     running = true;
     try {
-      const result = await runBackup({ dataDir, uploadsDir, reason: "scheduled" });
+      const result = await runBackupIsolated({ dataDir, uploadsDir, reason: "scheduled" });
       console.log(`Google Drive backup ok: ${result.fileName}`);
     } catch (err) {
       console.error("Google Drive backup failed:", err.message || err);
@@ -319,6 +374,7 @@ module.exports = {
   zipWorkshopData,
   getConfig,
   runBackup,
+  runBackupIsolated,
   startBackupScheduler,
   publicStatus,
   createOAuthClient,
