@@ -2,7 +2,12 @@
 "use strict";
 
 const assert = require("assert");
-const { convertYokohamaRow, buildUploadPayload, parseSizeParts, compactSizeQuery } = require("../data/yokohama-scrape");
+const {
+  convertYokohamaRow,
+  buildUploadPayload,
+  parseSizeParts,
+  compactSizeQuery,
+} = require("../data/yokohama-scrape");
 
 {
   assert.deepStrictEqual(parseSizeParts("205/55R16"), { width: "205", profile: "55", rim: "16" });
@@ -26,7 +31,27 @@ const { convertYokohamaRow, buildUploadPayload, parseSizeParts, compactSizeQuery
   assert.strictEqual(row.cost_ex, 99);
   assert.strictEqual(row.stock, "3");
   assert.strictEqual(row.tyrewise_ex, 6.65);
-  assert.ok(row.load_speed === "91H" || /91H/.test(row.features));
+  assert.strictEqual(row.load_speed, "91H");
+  assert.ok(/^ES32/i.test(row.pattern), `pattern should start with ES32, got ${row.pattern}`);
+}
+
+{
+  // Messy whole-row blob (what the Angular grid sometimes returns)
+  const row = convertYokohamaRow({
+    sku: "",
+    size: "",
+    description:
+      "YOKOHAMA 205/55R16 ES32 R2454 A5 B5 $99.00 $0.00 SKU: 2055516ES TYREWISE = $6.65 1 MORE AVAILABLE ADD TO ORDER 91H",
+    cost: "",
+    onHand: "",
+  });
+  assert.ok(row, "messy row should parse");
+  assert.strictEqual(row.size, "205/55R16");
+  assert.strictEqual(row.sku, "2055516ES");
+  assert.strictEqual(row.cost_ex, 99);
+  assert.strictEqual(row.stock, "1");
+  assert.ok(!/\$/.test(row.pattern), `pattern should be clean, got ${row.pattern}`);
+  assert.ok(/ES32/i.test(row.pattern), `pattern ES32, got ${row.pattern}`);
 }
 
 {
@@ -39,6 +64,7 @@ const { convertYokohamaRow, buildUploadPayload, parseSizeParts, compactSizeQuery
   });
   assert.strictEqual(row.cost_ex, 70);
   assert.strictEqual(row.stock, "20+");
+  assert.strictEqual(row.load_speed, "94V");
 }
 
 {
@@ -49,7 +75,10 @@ const { convertYokohamaRow, buildUploadPayload, parseSizeParts, compactSizeQuery
 }
 
 {
-  const payload = buildUploadPayload([{ supplier: "Yokohama", size: "205/55R16", brand: "Yokohama", cost_ex: 99 }], "2026-12-03");
+  const payload = buildUploadPayload(
+    [{ supplier: "Yokohama", size: "205/55R16", brand: "Yokohama", cost_ex: 99 }],
+    "2026-12-03"
+  );
   assert.strictEqual(payload.merge, true);
   assert.strictEqual(payload.sources[0].supplier, "Yokohama");
 }

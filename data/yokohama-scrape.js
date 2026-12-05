@@ -30,10 +30,13 @@ function stockText(onHand) {
   const s = String(onHand || "").replace(/\s+/g, " ").trim();
   if (!s) return "";
   if (/out\s*of\s*stock|none|n\/?a/i.test(s)) return "Out of stock";
-  const plus = /(\d+)\s*\+/.exec(s);
-  if (plus) return `${plus[1]}+`;
-  const n = /(\d+)/.exec(s);
-  return n ? n[1] : s;
+  // Prefer explicit availability phrases — never the leading "205" from a size.
+  const morePlus = /(\d+)\+\s*(?:More\s+Available)?/i.exec(s);
+  if (morePlus) return `${morePlus[1]}+`;
+  const more = /(\d+)\s+More\s+Available/i.exec(s);
+  if (more) return more[1];
+  if (/^\d+\+?$/.test(s)) return s;
+  return "";
 }
 
 function tyrewiseFromText(text) {
@@ -41,33 +44,116 @@ function tyrewiseFromText(text) {
   return m ? Number(m[1]) : DEFAULT_TYREWISE;
 }
 
+/** Pull size / load / pattern out of messy Yokohama row text. */
+function parseYokoFields({ sku, size, description, cost, onHand }) {
+  const blob = [size, description, cost, onHand].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const sizeMatch =
+    /(\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?|\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(blob) ||
+    /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(String(sku || ""));
+  const sizeNorm = sizeMatch ? sizeMatch[1].replace(/\s+/g, "").toUpperCase() : String(size || "").replace(/\s+/g, "").toUpperCase();
+  const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(blob);
+  const skuNorm = (skuMatch ? skuMatch[1] : String(sku || "")).trim();
+
+  // Cost: first $ amount that is not Tyrewise 6.65 and not $0.00
+  let costEx = null;
+  for (const m of blob.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
+    const n = Number(m[1]);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    if (Math.abs(n - 6.65) < 0.001) continue;
+    costEx = n;
+    break;
+  }
+  if (costEx === null) costEx = money(cost);
+
+  // Description like: Yokohama 205/55R16 91H ES32 R2454 (A5) (B5)
+  let loadSpeed = null;
+  let pattern = "";
+  const descClean = blob
+    .replace(/SKU:\s*[A-Z0-9_-]+/ig, " ")
+    .replace(/TYREWISE\s*=\s*\$?\s*[\d.]+/ig, " ")
+    .replace(/\$\s*[\d.]+/g, " ")
+    .replace(/ADD TO ORDER/ig, " ")
+    .replace(/\d+\+?\s*More\s+Available/ig, " ")
+    .replace(/\bMore\s+Available\b/ig, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const afterBrand = descClean.replace(/\bYokohama\b/gi, " ").replace(/\s+/g, " ").trim();
+  const loadMatch = afterBrand.match(/\b(\d{2,3}(?:\/\d{2,3})?[A-Z])\b/);
+  if (loadMatch) loadSpeed = loadMatch[1];
+  let rest = afterBrand;
+  // Strip every size occurrence (blob may join size + description).
+  if (sizeNorm) {
+    rest = rest.replace(new RegExp(sizeNorm.replace("/", "[\\/\\s]*"), "gi"), " ");
+  }
+  rest = rest.replace(/\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?/gi, " ");
+  if (loadSpeed) rest = rest.replace(new RegExp(`\\b${loadSpeed}\\b`, "g"), " ");
+  const tokens = rest
+    .split(/\s+/)
+    .map((t) => t.replace(/[()]/g, ""))
+    .filter(Boolean);
+  // Pattern = first model code (ES32, E400, V105…) — never size, brand, or R#### warehouse id.
+  pattern = (
+    tokens.find(
+      (t) =>
+        /[A-Za-z]/.test(t) &&
+        !/^Yokohama$/i.test(t) &&
+        !/^\d{3}\/\d{2}R/i.test(t) &&
+        !/^R\d{3,5}$/i.test(t) &&
+        !/^[A-Z]\d$/i.test(t) && // A5 / B5 grade tags
+        !/^\d+$/.test(t)
+    ) || ""
+  ).slice(0, 40);
+
+  // Normalise size via parseTyreName when possible; keep our pattern/load unless empty.
+  const tidy = `Yokohama ${sizeNorm} ${loadSpeed || ""} ${pattern}`.replace(/\s+/g, " ").trim();
+  const p = parseTyreName(tidy, null, skuNorm);
+  const sizeFinal = p?.size || sizeNorm;
+  if (!loadSpeed && p?.loadSpeed) loadSpeed = p.loadSpeed;
+  if (
+    p?.pattern &&
+    !pattern &&
+    p.pattern.length <= 24 &&
+    !/\$/.test(p.pattern) &&
+    !/\d{3}\/\d{2}R/i.test(p.pattern) &&
+    !/^yokohama$/i.test(p.pattern)
+  ) {
+    pattern = p.pattern;
+  }
+  if (!sizeFinal || costEx === null || costEx <= 0) return null;
+  return {
+    sku: skuNorm || null,
+    size: sizeFinal,
+    loadSpeed,
+    pattern,
+    costEx,
+    stock: stockText(onHand) || stockText(blob),
+    tyrewise: tyrewiseFromText(blob),
+    features: descClean.slice(0, 200),
+  };
+}
+
 /** Turn a Yokohama description + size/sku into a normalised supplier row. */
-function convertYokohamaRow({ sku, size, description, cost, onHand }) {
-  const costEx = money(cost);
-  if (costEx === null || costEx <= 0) return null;
-  const desc = String(description || "").replace(/\s+/g, " ").trim();
-  const sizeHint = String(size || "").toUpperCase().replace(/\s+/g, "");
-  const forParse = desc.includes(sizeHint) ? desc : `${sizeHint} ${desc}`.trim();
-  const p = parseTyreName(forParse, null, sku) || parseTyreName(`${sizeHint} ${desc}`, null, sku);
-  if (!p) return null;
+function convertYokohamaRow(raw) {
+  const parsed = parseYokoFields(raw || {});
+  if (!parsed) return null;
   return {
     supplier: "Yokohama",
-    category: p.size.endsWith("C") || p.size.includes(".5") ? "Light Truck & TBR" : "Car & 4WD",
-    sku: String(sku || "").trim() || null,
-    size: p.size,
+    category: parsed.size.endsWith("C") || parsed.size.includes(".5") ? "Light Truck & TBR" : "Car & 4WD",
+    sku: parsed.sku,
+    size: parsed.size,
     brand: "Yokohama",
-    pattern: p.pattern || "",
+    pattern: parsed.pattern || "",
     variant: null,
-    load_speed: p.loadSpeed || null,
-    ply: p.ply,
-    features: desc.slice(0, 200),
+    load_speed: parsed.loadSpeed || null,
+    ply: null,
+    features: parsed.features,
     oe_fitments: null,
-    cost_ex: costEx,
+    cost_ex: parsed.costEx,
     special: false,
     usual_ex: null,
     rrp_incl: null,
-    tyrewise_ex: tyrewiseFromText(desc),
-    stock: stockText(onHand),
+    tyrewise_ex: parsed.tyrewise,
+    stock: parsed.stock,
     image: null,
   };
 }
@@ -308,22 +394,45 @@ async function readResultRows(page) {
         });
       }
     }
-    // Fallback: div-based grids that still expose SKU + Get Cost / $cost text.
+    // Angular grid fallback: find the smallest block per SKU that also shows a trade $.
     if (!rows.length) {
-      for (const block of document.querySelectorAll("[class*='result'], [class*='product'], tr, .row")) {
+      const bySku = new Map();
+      const blocks = [...document.querySelectorAll("div, tr, li, article, section")];
+      for (const block of blocks) {
         const text = norm(block.innerText);
-        if (!/SKU:/i.test(text) || !/\$\s*\d/.test(text)) continue;
+        if (!/SKU:/i.test(text) || text.length > 500) continue;
+        if (!/\$\s*\d/.test(text) && !/Get Cost/i.test(text)) continue;
         const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
+        if (!skuMatch) continue;
+        const sku = skuMatch[1];
+        const prev = bySku.get(sku);
+        if (prev && prev.text.length <= text.length) continue;
         const sizeMatch = /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(text);
-        const costMatch = /\$\s*(\d+(?:\.\d+)?)/.exec(text);
-        if (!skuMatch || !costMatch) continue;
-        rows.push({
-          sku: skuMatch[1],
-          size: sizeMatch ? sizeMatch[1] : "",
-          description: text.slice(0, 240),
-          cost: `$${costMatch[1]}`,
-          onHand: /(\d+\+?)\s*(?:More Available|available)?/i.exec(text)?.[1] || "",
+        let cost = "";
+        for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
+          const n = Number(m[1]);
+          if (n > 0 && Math.abs(n - 6.65) > 0.001) {
+            cost = `$${m[1]}`;
+            break;
+          }
+        }
+        const stockMatch = /(\d+)\+\s*More\s+Available|(\d+)\s+More\s+Available|(\d+)\+(?!\d)/i.exec(text);
+        const onHand = stockMatch ? stockMatch[0] : "";
+        // Prefer the Yokohama … description sentence only.
+        const descMatch = /Yokohama\s+\d{3}\/\d{2}R\d{2}[^\n$]{0,80}/i.exec(text);
+        bySku.set(sku, {
+          text,
+          row: {
+            sku,
+            size: sizeMatch ? sizeMatch[1] : "",
+            description: descMatch ? norm(descMatch[0]) : text.slice(0, 180),
+            cost,
+            onHand,
+          },
         });
+      }
+      for (const { row } of bySku.values()) {
+        if (row.cost) rows.push(row);
       }
     }
     return rows;
