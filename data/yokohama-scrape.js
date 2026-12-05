@@ -132,6 +132,14 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
   };
 }
 
+/** Keep only absolute http(s) product picture URLs. */
+function normalizeImageUrl(url) {
+  const s = String(url || "").trim();
+  if (!/^https?:\/\//i.test(s)) return null;
+  if (/icon|sprite|logo|blank|placeholder|1x1|data:/i.test(s)) return null;
+  return s;
+}
+
 /** Turn a Yokohama description + size/sku into a normalised supplier row. */
 function convertYokohamaRow(raw) {
   const parsed = parseYokoFields(raw || {});
@@ -154,7 +162,7 @@ function convertYokohamaRow(raw) {
     rrp_incl: null,
     tyrewise_ex: parsed.tyrewise,
     stock: parsed.stock,
-    image: null,
+    image: normalizeImageUrl(raw?.image),
   };
 }
 
@@ -368,6 +376,29 @@ async function revealAllCosts(page) {
 async function readResultRows(page) {
   return page.evaluate(() => {
     const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    /** Largest non-icon picture in a result row (portal shows tread photos in DESCRIPTION). */
+    const bestImage = (root) => {
+      let best = "";
+      let bestArea = 0;
+      for (const img of root.querySelectorAll("img")) {
+        const src = img.currentSrc || img.src || img.getAttribute("src") || "";
+        if (!src || src.startsWith("data:")) continue;
+        if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale/i.test(src)) continue;
+        const w = img.naturalWidth || Number(img.getAttribute("width")) || img.width || 0;
+        const h = img.naturalHeight || Number(img.getAttribute("height")) || img.height || 0;
+        const area = w * h;
+        if (area > bestArea || (!best && !area)) {
+          best = src;
+          bestArea = area || 1;
+        }
+      }
+      if (!best) return "";
+      try {
+        return new URL(best, location.href).href;
+      } catch {
+        return best;
+      }
+    };
     const rows = [];
     const tables = [...document.querySelectorAll("table")];
     for (const table of tables) {
@@ -385,12 +416,14 @@ async function readResultRows(page) {
         if (!/\d/.test(sizeCell)) continue;
         const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(sizeCell);
         const sizeMatch = /(\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?|\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(sizeCell);
+        const descCell = cells[iDesc] || tr;
         rows.push({
           sku: skuMatch ? skuMatch[1] : "",
           size: sizeMatch ? sizeMatch[1].replace(/\s+/g, "") : "",
           description: norm(cells[iDesc]?.innerText || ""),
           cost: norm(cells[iCost]?.innerText || ""),
           onHand: norm(cells[iHand]?.innerText || ""),
+          image: bestImage(descCell) || bestImage(tr),
         });
       }
     }
@@ -428,6 +461,7 @@ async function readResultRows(page) {
             description: descMatch ? norm(descMatch[0]) : text.slice(0, 180),
             cost,
             onHand,
+            image: bestImage(block),
           },
         });
       }
@@ -553,6 +587,7 @@ module.exports = {
   parseSizeParts,
   compactSizeQuery,
   convertYokohamaRow,
+  normalizeImageUrl,
   scrapeYokohama,
   buildUploadPayload,
 };

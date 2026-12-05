@@ -75,6 +75,29 @@ const {
 }
 
 {
+  const withImg = convertYokohamaRow({
+    sku: "2154517AD09",
+    size: "215/45R17",
+    description: "Yokohama 215/45R17 91W AD09 R7903 (A7)",
+    cost: "$150.00",
+    onHand: "20+ More Available",
+    image: "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg",
+  });
+  assert.strictEqual(withImg.image, "https://dealers.yokohama.co.nz/media/tyres/ad09.jpg");
+  assert.strictEqual(
+    convertYokohamaRow({
+      sku: "x",
+      size: "215/45R17",
+      description: "Yokohama 215/45R17 91W AD09",
+      cost: "$1",
+      onHand: "1",
+      image: "data:image/png;base64,xx",
+    }).image,
+    null
+  );
+}
+
+{
   const payload = buildUploadPayload(
     [{ supplier: "Yokohama", size: "205/55R16", brand: "Yokohama", cost_ex: 99 }],
     "2026-12-03"
