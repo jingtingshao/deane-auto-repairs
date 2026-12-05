@@ -595,7 +595,7 @@ async function readResultRows(page) {
   });
 }
 
-/** Keep only absolute http(s) product picture URLs. */
+/** Keep only absolute http(s) product picture URLs (not brand logos / chrome). */
 function normalizeImageUrl(url, base = YOKOHAMA) {
   let s = String(url || "").trim();
   if (!s || s.startsWith("data:")) return null;
@@ -608,8 +608,51 @@ function normalizeImageUrl(url, base = YOKOHAMA) {
     }
   }
   if (!/^https?:\/\//i.test(s)) return null;
-  if (/icon|sprite|logo|blank|placeholder|1x1|avatar|favicon/i.test(s)) return null;
+  if (
+    /icon|sprite|logo|brand|banner|header|masthead|blank|placeholder|1x1|avatar|favicon|wordmark|emblem/i.test(
+      s
+    )
+  ) {
+    return null;
+  }
   return s;
+}
+
+/**
+ * Reject Yokohama brand-bar logos and other non-tread images.
+ * Logos come out as a thin dark strip on a mostly-white 360² card (~2KB).
+ */
+async function isLikelyProductPhoto(buffer, sharp) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 800) return false;
+  try {
+    const meta = await sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 }).metadata();
+    const w = meta.width || 0;
+    const h = meta.height || 0;
+    if (w < 100 || h < 100) return false;
+    const ratio = w / h;
+    if (ratio > 2.2 || ratio < 0.45) return false; // wide logo bars / tall strips
+    const { data, info } = await sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 })
+      .resize({ width: 120, height: 120, fit: "inside" })
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let dark = 0;
+    let light = 0;
+    let mid = 0;
+    const n = info.width * info.height || 1;
+    for (let i = 0; i < data.length; i += info.channels) {
+      const s = data[i] + data[i + 1] + data[i + 2];
+      if (s < 90) dark += 1;
+      else if (s > 690) light += 1;
+      else mid += 1;
+    }
+    // Brand bar on white: ~90% white, almost no mid-tones. Real tread photos have mid greys.
+    if (light / n > 0.72 && mid / n < 0.18) return false;
+    if (mid / n < 0.12 && light / n > 0.5) return false;
+    return mid / n >= 0.12 || dark / n >= 0.2;
+  } catch {
+    return false;
+  }
 }
 
 /** Pull SKU → image URL pairs out of dealer JSON responses. */
@@ -735,16 +778,23 @@ function pictureFileName(brand, pattern) {
 async function screenshotLargestProductImage(page) {
   const handle = await page.evaluateHandle(() => {
     let best = null;
-    let bestArea = 0;
+    let bestScore = 0;
     for (const img of document.querySelectorAll("img")) {
       const src = img.currentSrc || img.src || "";
       if (!src || src.startsWith("data:")) continue;
-      if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale|avatar|favicon/i.test(src)) continue;
+      if (/icon|sprite|logo|brand|banner|header|blank|placeholder|1x1|prohibited|sale|avatar|favicon/i.test(src)) {
+        continue;
+      }
       const w = img.naturalWidth || img.width || 0;
       const h = img.naturalHeight || img.height || 0;
-      const area = w * h;
-      if (area > bestArea && w >= 60 && h >= 60) {
-        bestArea = area;
+      if (w < 80 || h < 80) continue;
+      const ratio = w / h;
+      if (ratio > 2.2 || ratio < 0.45) continue; // skip Yokohama wordmark bars
+      // Prefer near-square product shots over wide chrome.
+      const square = 1 - Math.min(Math.abs(1 - ratio), 1);
+      const score = w * h * (0.4 + 0.6 * square);
+      if (score > bestScore) {
+        bestScore = score;
         best = img;
       }
     }
@@ -805,17 +855,17 @@ async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, 
       (sku ? imageBySku.get(sku.toUpperCase()) || imageBySku.get(sku) : null) ||
       null;
 
-    let buffer = null;
+    const tryBuffers = [];
     if (url) {
       try {
         const res = await page.context().request.get(url, { timeout: 30_000 });
-        if (res.ok()) buffer = Buffer.from(await res.body());
+        if (res.ok()) tryBuffers.push(Buffer.from(await res.body()));
       } catch (err) {
         log(`  photo URL fail ${sku || pattern}: ${err.message}`);
       }
     }
 
-    if ((!buffer || buffer.length < 1500) && sku) {
+    if (sku) {
       try {
         const anchor = page.getByText(new RegExp(`SKU:\\s*${sku}`, "i")).first();
         if (await anchor.count()) {
@@ -823,29 +873,39 @@ async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, 
             .locator("xpath=ancestor::tr[1]//img")
             .or(anchor.locator("xpath=ancestor::div[contains(@class,'row') or contains(@class,'item')][1]//img"))
             .first();
-          if (await img.count()) buffer = await img.screenshot({ type: "png", timeout: 5_000 });
+          if (await img.count()) {
+            const shot = await img.screenshot({ type: "png", timeout: 5_000 });
+            if (shot) tryBuffers.push(shot);
+          }
         }
       } catch {
         /* no on-screen image */
       }
     }
 
-    if (!buffer || buffer.length < 1500) {
-      buffer = await screenshotLargestProductImage(page);
+    const largest = await screenshotLargestProductImage(page);
+    if (largest) tryBuffers.push(largest);
+
+    let out = null;
+    for (const buffer of tryBuffers) {
+      if (!(await isLikelyProductPhoto(buffer, sharp))) continue;
+      try {
+        const converted = await sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 })
+          .rotate()
+          .resize({ width: 360, height: 360, fit: "contain", background: "#ffffff" })
+          .flatten({ background: "#ffffff" })
+          .webp({ quality: 80 })
+          .toBuffer();
+        if (!(await isLikelyProductPhoto(converted, sharp))) continue;
+        if (converted.length < 5_000) continue; // logo bars compress tiny
+        out = converted;
+        break;
+      } catch (err) {
+        log(`  photo convert fail ${pattern}: ${err.message}`);
+      }
     }
-
-    if (!buffer || buffer.length < 1500) continue;
-
-    let out;
-    try {
-      out = await sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 })
-        .rotate()
-        .resize({ width: 360, height: 360, fit: "contain", background: "#ffffff" })
-        .flatten({ background: "#ffffff" })
-        .webp({ quality: 80 })
-        .toBuffer();
-    } catch (err) {
-      log(`  photo convert fail ${pattern}: ${err.message}`);
+    if (!out) {
+      log(`  skipped ${pattern} — no tread photo (logo/empty rejected)`);
       continue;
     }
 
@@ -869,37 +929,31 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log 
     if (!targets.has(key)) targets.set(key, { ...row, pattern });
   }
 
-  // First: download any URLs already harvested during the price pass (no picture-view).
-  const fromApi = await downloadLocalPictures({
-    page,
-    rows: [...targets.values()].map((row) => ({
-      ...row,
-      image: row.sku ? imageBySku.get(String(row.sku).toUpperCase()) : null,
-    })),
-    imageBySku,
-    outDir,
-    log,
-  });
-  const byKey = new Map(fromApi.map((p) => [`${p.brand}|${p.pattern}`.toLowerCase(), p]));
-  log(`Photo pass: ${targets.size} pattern(s); ${byKey.size} from API URLs`);
+  // Prefer on-screen / picture-view captures. API URLs often point at the Yokohama wordmark.
+  const byKey = new Map();
+  log(`Photo pass: ${targets.size} pattern(s) (reject logos; need real tread shots)`);
 
   let i = 0;
   for (const row of targets.values()) {
     i += 1;
     const key = `${row.brand}|${row.pattern}`.toLowerCase();
-    if (byKey.has(key)) continue;
     log(`Photo ${i}/${targets.size}: ${row.pattern} (${row.size} ${row.sku || ""})`);
     try {
       await searchSize(page, row.size, log);
       await preferPictureView(page, log);
+      const withUrl = {
+        ...row,
+        image: row.sku ? imageBySku.get(String(row.sku).toUpperCase()) || row.image : row.image,
+      };
       const batch = await downloadLocalPictures({
         page,
-        rows: [row],
+        rows: [withUrl],
         imageBySku,
         outDir,
         log,
       });
       for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
+      if (!byKey.has(key)) log(`  still no tread photo for ${row.pattern}`);
     } catch (err) {
       log(`  photo failed: ${err.message}`);
     }
@@ -1127,6 +1181,7 @@ module.exports = {
   filterRowsForSize,
   convertYokohamaRow,
   normalizeImageUrl,
+  isLikelyProductPhoto,
   harvestImagesFromJson,
   downloadLocalPictures,
   writeUploadZip,

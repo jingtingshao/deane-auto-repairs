@@ -9,6 +9,8 @@ const {
   compactSizeQuery,
   filterRowsForSize,
   harvestImagesFromJson,
+  normalizeImageUrl,
+  isLikelyProductPhoto,
 } = require("../data/yokohama-scrape");
 
 {
@@ -113,6 +115,8 @@ const {
   const map = new Map();
   harvestImagesFromJson({ Items: [{ SKU: "2055516ES", ImageUrl: "/content/es32.png" }] }, map);
   assert.strictEqual(map.get("2055516ES"), "https://dealers.yokohama.co.nz/content/es32.png");
+  assert.strictEqual(normalizeImageUrl("/images/logo-yokohama.png"), null);
+  assert.strictEqual(normalizeImageUrl("https://dealers.yokohama.co.nz/media/brand/banner.jpg"), null);
 }
 
 {
@@ -165,4 +169,41 @@ const {
   assert.strictEqual(ok.merge, false);
 }
 
-console.log("test-yokohama-scrape: ok");
+(async () => {
+  const sharp = require("sharp");
+  const logoBar = await sharp({
+    create: { width: 360, height: 360, channels: 3, background: "#ffffff" },
+  })
+    .composite([
+      {
+        input: await sharp({
+          create: { width: 360, height: 40, channels: 3, background: "#111111" },
+        })
+          .png()
+          .toBuffer(),
+        top: 160,
+        left: 0,
+      },
+    ])
+    .png()
+    .toBuffer();
+  assert.strictEqual(await isLikelyProductPhoto(logoBar, sharp), false);
+
+  const tread = await sharp({
+    create: { width: 400, height: 400, channels: 3, background: "#555555" },
+  })
+    .png()
+    .toBuffer();
+  assert.strictEqual(await isLikelyProductPhoto(tread, sharp), true);
+
+  // Live uploaded Yokohama "photo" was the brand bar (~2KB webp).
+  const fs = require("fs");
+  if (fs.existsSync("/tmp/yoko-imgs/es32.webp")) {
+    assert.strictEqual(await isLikelyProductPhoto(fs.readFileSync("/tmp/yoko-imgs/es32.webp"), sharp), false);
+  }
+
+  console.log("test-yokohama-scrape: ok");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
