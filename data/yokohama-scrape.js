@@ -1,9 +1,11 @@
 /**
  * Local-only Yokohama NZ dealer scrape (dealers.yokohama.co.nz).
- * The portal is NZ-only, so this must run on the workshop PC — not on Render.
+ * Workshop PC only (NZ network) — not Render.
  *
- * Uses Playwright to log in, search sizes, click "Get Cost ..." on each row,
- * then parse COST / stock into the same row shape as other tyre suppliers.
+ * Default: prices only (login → Clear → search → Get Cost → merge zip).
+ * With capturePhotos: after prices finish, a second pass grabs tread photos
+ * per pattern (picture-view only then). Prefer picturesOnly zip so Admin
+ * prices are not replaced.
  */
 
 const path = require("path");
@@ -13,7 +15,7 @@ const YOKOHAMA = "https://dealers.yokohama.co.nz";
 const SEARCH_URL = `${YOKOHAMA}/WebOrder/Product/Search`;
 const DEFAULT_TYREWISE = 6.65;
 
-/** Sizes to search when no CLI sizes are given (common NZ passenger + popular). */
+/** Sizes to search when no CLI sizes are given. */
 const DEFAULT_SIZES = [
   "175/65R14", "185/60R15", "185/65R15", "195/50R15", "195/55R15", "195/60R15", "195/65R15",
   "205/55R16", "205/60R16", "205/65R16", "215/45R17", "215/50R17", "215/55R17", "215/60R16",
@@ -30,7 +32,6 @@ function stockText(onHand) {
   const s = String(onHand || "").replace(/\s+/g, " ").trim();
   if (!s) return "";
   if (/out\s*of\s*stock|none|n\/?a/i.test(s)) return "Out of stock";
-  // Prefer explicit availability phrases — never the leading "205" from a size.
   const morePlus = /(\d+)\+\s*(?:More\s+Available)?/i.exec(s);
   if (morePlus) return `${morePlus[1]}+`;
   const more = /(\d+)\s+More\s+Available/i.exec(s);
@@ -50,11 +51,12 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
   const sizeMatch =
     /(\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?|\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(blob) ||
     /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(String(sku || ""));
-  const sizeNorm = sizeMatch ? sizeMatch[1].replace(/\s+/g, "").toUpperCase() : String(size || "").replace(/\s+/g, "").toUpperCase();
+  const sizeNorm = sizeMatch
+    ? sizeMatch[1].replace(/\s+/g, "").toUpperCase()
+    : String(size || "").replace(/\s+/g, "").toUpperCase();
   const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(blob);
   const skuNorm = (skuMatch ? skuMatch[1] : String(sku || "")).trim();
 
-  // Cost: first $ amount that is not Tyrewise 6.65 and not $0.00
   let costEx = null;
   for (const m of blob.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
     const n = Number(m[1]);
@@ -65,23 +67,21 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
   }
   if (costEx === null) costEx = money(cost);
 
-  // Description like: Yokohama 205/55R16 91H ES32 R2454 (A5) (B5)
   let loadSpeed = null;
   let pattern = "";
   const descClean = blob
-    .replace(/SKU:\s*[A-Z0-9_-]+/ig, " ")
-    .replace(/TYREWISE\s*=\s*\$?\s*[\d.]+/ig, " ")
+    .replace(/SKU:\s*[A-Z0-9_-]+/gi, " ")
+    .replace(/TYREWISE\s*=\s*\$?\s*[\d.]+/gi, " ")
     .replace(/\$\s*[\d.]+/g, " ")
-    .replace(/ADD TO ORDER/ig, " ")
-    .replace(/\d+\+?\s*More\s+Available/ig, " ")
-    .replace(/\bMore\s+Available\b/ig, " ")
+    .replace(/ADD TO ORDER/gi, " ")
+    .replace(/\d+\+?\s*More\s+Available/gi, " ")
+    .replace(/\bMore\s+Available\b/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
   const afterBrand = descClean.replace(/\bYokohama\b/gi, " ").replace(/\s+/g, " ").trim();
   const loadMatch = afterBrand.match(/\b(\d{2,3}(?:\/\d{2,3})?[A-Z])\b/);
   if (loadMatch) loadSpeed = loadMatch[1];
   let rest = afterBrand;
-  // Strip every size occurrence (blob may join size + description).
   if (sizeNorm) {
     rest = rest.replace(new RegExp(sizeNorm.replace("/", "[\\/\\s]*"), "gi"), " ");
   }
@@ -91,7 +91,6 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
     .split(/\s+/)
     .map((t) => t.replace(/[()]/g, ""))
     .filter(Boolean);
-  // Pattern = first model code (ES32, E400, V105…) — never size, brand, or R#### warehouse id.
   pattern = (
     tokens.find(
       (t) =>
@@ -99,12 +98,11 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
         !/^Yokohama$/i.test(t) &&
         !/^\d{3}\/\d{2}R/i.test(t) &&
         !/^R\d{3,5}$/i.test(t) &&
-        !/^[A-Z]\d$/i.test(t) && // A5 / B5 grade tags
+        !/^[A-Z]\d$/i.test(t) &&
         !/^\d+$/.test(t)
     ) || ""
   ).slice(0, 40);
 
-  // Normalise size via parseTyreName when possible; keep our pattern/load unless empty.
   const tidy = `Yokohama ${sizeNorm} ${loadSpeed || ""} ${pattern}`.replace(/\s+/g, " ").trim();
   const p = parseTyreName(tidy, null, skuNorm);
   const sizeFinal = p?.size || sizeNorm;
@@ -130,6 +128,471 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
     tyrewise: tyrewiseFromText(blob),
     features: descClean.slice(0, 200),
   };
+}
+
+function convertYokohamaRow(raw) {
+  const parsed = parseYokoFields(raw || {});
+  if (!parsed) return null;
+  return {
+    supplier: "Yokohama",
+    category: parsed.size.endsWith("C") || parsed.size.includes(".5") ? "Light Truck & TBR" : "Car & 4WD",
+    sku: parsed.sku,
+    size: parsed.size,
+    brand: "Yokohama",
+    pattern: parsed.pattern || "",
+    variant: null,
+    load_speed: parsed.loadSpeed || null,
+    ply: null,
+    features: parsed.features,
+    oe_fitments: null,
+    cost_ex: parsed.costEx,
+    special: false,
+    usual_ex: null,
+    rrp_incl: null,
+    tyrewise_ex: parsed.tyrewise,
+    stock: parsed.stock,
+    image: normalizeImageUrl(raw?.image),
+  };
+}
+
+async function loadPlaywright() {
+  try {
+    return require("playwright");
+  } catch {
+    const err = new Error(
+      "Playwright is not installed. On the workshop PC run:\n" +
+        "  npm install -D playwright\n" +
+        "  npx playwright install chromium"
+    );
+    err.code = "PLAYWRIGHT_MISSING";
+    throw err;
+  }
+}
+
+async function openSearchTyres(page) {
+  // Always land on Product/Search — home /WebOrder has no Tyre Search box.
+  const onSearch = /\/WebOrder\/Product\/Search/i.test(page.url());
+  if (!onSearch) {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+    await page.waitForTimeout(600);
+  }
+  const tab = page.getByRole("button", { name: /SEARCH TYRES/i }).or(page.getByText(/SEARCH TYRES/i));
+  if (await tab.count()) {
+    await tab.first().click().catch(() => {});
+    await page.waitForTimeout(800);
+  }
+  if (!/\/WebOrder\/Product\/Search/i.test(page.url())) {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+    await page.waitForTimeout(600);
+  }
+  await page
+    .getByText(/Quick Size|Common Searches|Manufacturer|Tyre Search|LOAD INDEX|Search/i)
+    .first()
+    .waitFor({ state: "visible", timeout: 30_000 })
+    .catch(() => {});
+}
+
+async function ensureLoggedIn(page, { username, password }) {
+  await page.goto(YOKOHAMA + "/WebOrder/", { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+  await page.waitForTimeout(1000);
+  if (!(await page.locator('input[type="password"]:visible').count())) {
+    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
+    await page.waitForTimeout(800);
+  }
+
+  const passwordBox = page.locator('input[type="password"]:visible').first();
+  if (await passwordBox.count()) {
+    let userBox = page.getByLabel(/user\s*name/i).first();
+    if (!(await userBox.count())) {
+      userBox = page.getByPlaceholder(/user\s*name|account|username/i).first();
+    }
+    if (!(await userBox.count())) {
+      const userCandidates = [
+        'input[name="Username"]:visible',
+        'input[name="UserName"]:visible',
+        'input[name="username"]:visible',
+        'input[name="Account"]:visible',
+        'input[name="account"]:visible',
+        'input[name="AccountNumber"]:visible',
+        'input[id="Username"]:visible',
+        'input[id="UserName"]:visible',
+        'input[type="email"]:visible',
+        'input[type="text"]:visible',
+        'input[type="number"]:visible',
+      ];
+      for (const sel of userCandidates) {
+        const loc = page.locator(sel).first();
+        if (await loc.count()) {
+          userBox = loc;
+          break;
+        }
+      }
+    }
+    if (!(await userBox.count())) {
+      const names = await page.locator("input").evaluateAll((els) =>
+        els.map((el) => ({
+          type: el.type,
+          name: el.name,
+          id: el.id,
+          visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length),
+        }))
+      );
+      throw new Error(`Yokohama login form not found. Inputs: ${JSON.stringify(names)}`);
+    }
+
+    await userBox.click({ timeout: 10_000 });
+    await userBox.fill("");
+    await userBox.pressSequentially(String(username), { delay: 30 });
+    await passwordBox.click();
+    await passwordBox.fill("");
+    await passwordBox.pressSequentially(String(password), { delay: 30 });
+
+    const loginBtn = page
+      .getByRole("button", { name: /^log\s*in$/i })
+      .or(page.locator('input[type="submit"][value*="Log" i]:visible'))
+      .or(page.locator('button[type="submit"]:visible, input[type="submit"]:visible'))
+      .first();
+    if (await loginBtn.count()) {
+      await Promise.all([page.waitForLoadState("domcontentloaded").catch(() => {}), loginBtn.click()]);
+    } else {
+      await passwordBox.press("Enter");
+    }
+
+    try {
+      await page.locator('input[type="password"]:visible').waitFor({ state: "hidden", timeout: 30_000 });
+    } catch {
+      /* still on login */
+    }
+    await page
+      .getByText(/SEARCH TYRES|Tyre Search|Quick Size/i)
+      .first()
+      .waitFor({ state: "visible", timeout: 8_000 })
+      .catch(() => {});
+    await page.waitForTimeout(500);
+  }
+
+  if (await page.locator('input[type="password"]:visible').count()) {
+    throw new Error(
+      "Yokohama login failed — check YOKOHAMA_USERNAME / YOKOHAMA_PASSWORD. " +
+        "Retry: node scripts\\scrape-yokohama.js --headed --keep-open 205/55R16"
+    );
+  }
+
+  await openSearchTyres(page);
+}
+
+async function describeControls(page) {
+  return page.evaluate(() => {
+    const vis = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+    const pick = (el) => ({
+      tag: el.tagName.toLowerCase(),
+      type: el.getAttribute("type") || "",
+      name: el.getAttribute("name") || "",
+      id: el.id || "",
+      placeholder: el.getAttribute("placeholder") || "",
+      visible: vis(el),
+      value: String(el.value || "").slice(0, 40),
+      text: String(el.innerText || el.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 40),
+    });
+    return {
+      url: location.href,
+      title: document.title,
+      inputs: [...document.querySelectorAll("input, select, textarea")].map(pick),
+      buttons: [...document.querySelectorAll("button, a, input[type='button'], input[type='submit']")]
+        .filter(vis)
+        .map(pick)
+        .slice(0, 40),
+    };
+  });
+}
+
+function parseSizeParts(size) {
+  const m = String(size || "")
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .match(/^(\d{3})\/(\d{2})R(\d{2}(?:\.5)?)C?$/);
+  if (!m) return null;
+  return { width: m[1], profile: m[2], rim: m[3].replace(/\.0$/, "") };
+}
+
+function compactSizeQuery(size) {
+  const parts = parseSizeParts(size);
+  if (!parts) return String(size || "").replace(/[^\d]/g, "");
+  return `${parts.width}${parts.profile}${parts.rim.replace(".", "")}`;
+}
+
+/** Only keep rows for the size we just searched (drop order-history leftovers). */
+function filterRowsForSize(rows, size) {
+  const want = String(size || "").replace(/\s+/g, "").toUpperCase();
+  const compact = compactSizeQuery(size);
+  return (rows || []).filter((r) => {
+    const got = String(r.size || "").replace(/\s+/g, "").toUpperCase();
+    if (got && got === want) return true;
+    const blob = `${r.size || ""} ${r.description || ""} ${r.sku || ""}`.toUpperCase().replace(/\s+/g, "");
+    return blob.includes(want) || (compact && blob.includes(compact));
+  });
+}
+
+/** Find the main Tyre Search text box (COSTAR Angular — often unlabelled). */
+async function findTyreSearchBox(page) {
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll("[data-yoko-search]")) el.removeAttribute("data-yoko-search");
+  });
+
+  const byLabel = page.getByLabel(/tyre\s*search|search\s*tyres|size/i);
+  if (await byLabel.count()) {
+    const el = byLabel.first();
+    if (await el.isVisible().catch(() => false)) return el;
+  }
+
+  const label = page.getByText(/^Tyre Search$/i).first();
+  if (await label.count()) {
+    for (const xp of [
+      "xpath=following::input[1]",
+      "xpath=../input[1]",
+      "xpath=..//input[1]",
+      "xpath=ancestor::*[1]//input[1]",
+      "xpath=ancestor::*[2]//input[1]",
+      "xpath=ancestor::*[3]//input[1]",
+    ]) {
+      const near = label.locator(xp);
+      if (await near.count()) {
+        const el = near.first();
+        if (await el.isVisible().catch(() => false)) return el;
+      }
+    }
+  }
+
+  // Mark the best DOM candidate, then return a Playwright locator.
+  const marked = await page.evaluate(() => {
+    const vis = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 40 && r.height > 12 && r.top < 420 && r.bottom > 0;
+    };
+    const isField = (el) => {
+      if (!el || !vis(el)) return false;
+      const tag = el.tagName;
+      if (tag === "TEXTAREA") return true;
+      if (tag === "INPUT") {
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        return !t || t === "text" || t === "search" || t === "tel" || t === "number";
+      }
+      return el.getAttribute("contenteditable") === "true";
+    };
+
+    const mark = (el) => {
+      el.setAttribute("data-yoko-search", "1");
+      return true;
+    };
+
+    const nodes = [...document.querySelectorAll("div, span, label, td, th, p, h1, h2, h3, h4")];
+    for (const node of nodes) {
+      const t = String(node.textContent || "").replace(/\s+/g, " ").trim();
+      if (!/^Tyre Search$/i.test(t) && !/^Tire Search$/i.test(t)) continue;
+      let root = node;
+      for (let i = 0; i < 6 && root; i++) {
+        const field =
+          root.querySelector("input:not([type=hidden]), textarea, [contenteditable='true']") ||
+          root.parentElement?.querySelector("input:not([type=hidden]), textarea");
+        if (isField(field)) return mark(field);
+        root = root.parentElement;
+      }
+    }
+
+    let best = null;
+    let bestW = 0;
+    for (const el of document.querySelectorAll("input:not([type=hidden]), textarea, [contenteditable='true']")) {
+      if (!isField(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > bestW) {
+        bestW = r.width;
+        best = el;
+      }
+    }
+    return best ? mark(best) : false;
+  });
+
+  if (marked) {
+    const loc = page.locator("[data-yoko-search='1']").first();
+    if (await loc.count()) return loc;
+  }
+  return null;
+}
+
+async function fillSearchQuery(page, q) {
+  const compact = compactSizeQuery(q);
+  if (!compact) throw new Error(`Cannot build Yokohama search text for: ${q}`);
+
+  // Close Quick Size modal if open.
+  const closeQuick = page
+    .locator("text=Quick Size (0-9 Only)")
+    .locator("xpath=ancestor::*[contains(@class,'modal') or contains(@class,'dialog') or contains(@class,'popup')][1]")
+    .getByText(/^×$|^x$/i);
+  if (await closeQuick.count()) await closeQuick.first().click().catch(() => {});
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(200);
+
+  const box = await findTyreSearchBox(page);
+  if (!box) {
+    const dump = await describeControls(page);
+    throw new Error(`Tyre Search input not found. Page controls: ${JSON.stringify(dump)}`);
+  }
+
+  await box.click({ timeout: 10_000 });
+  await box.press(process.platform === "darwin" ? "Meta+A" : "Control+A").catch(() => {});
+  await box.press("Backspace").catch(() => {});
+  try {
+    await box.fill("");
+  } catch {
+    /* contenteditable may not support fill */
+  }
+  try {
+    await box.pressSequentially(compact, { delay: 40 });
+  } catch {
+    await page.keyboard.type(compact, { delay: 40 });
+  }
+  await page.waitForTimeout(200);
+  return compact;
+}
+
+async function searchSize(page, size, log = () => {}) {
+  const q = String(size).trim();
+  const compact = compactSizeQuery(q);
+  await openSearchTyres(page);
+  await page.getByText(/Tyre Search|Quick Size|Search/i).first().waitFor({ state: "visible", timeout: 30_000 });
+
+  const clearBtn = page.getByRole("button", { name: /^Clear$/i }).or(page.locator('input[value="Clear"]'));
+  if (await clearBtn.count()) {
+    await clearBtn.first().click().catch(() => {});
+    await page.waitForTimeout(400);
+  }
+
+  await fillSearchQuery(page, q);
+  log(`  typed ${compact}`);
+
+  const searchBtn = page.getByRole("button", { name: /^Search$/i }).or(page.locator('input[value="Search"]')).first();
+  if (await searchBtn.count()) await searchBtn.click();
+  else await page.keyboard.press("Enter");
+  await page.waitForTimeout(1500);
+
+  const bodyText = await page.evaluate(() => String(document.body?.innerText || ""));
+  const mentionsSize = bodyText.includes(q) || bodyText.includes(compact);
+  const hasGetCost = await page.getByText(/Get Cost/i).count();
+  const hasSku = await page.getByText(/SKU:/i).count();
+  if (!mentionsSize || (!hasGetCost && !hasSku)) {
+    const dump = await describeControls(page);
+    throw new Error(
+      `No search results for ${q} (tried ${compact}; sizeOnPage=${mentionsSize}). Controls: ${JSON.stringify(dump)}`
+    );
+  }
+  log(`  results ok (Get Cost×${hasGetCost}, SKU×${hasSku})`);
+}
+
+async function revealAllCosts(page, log = () => {}) {
+  // Always click the first remaining "Get Cost" — Angular rebuilds the list after each click,
+  // so indexing nth(i) from a stale count misses rows.
+  let clicked = 0;
+  for (let i = 0; i < 24; i++) {
+    const link = page.getByText(/Get Cost/i).first();
+    if (!(await link.count())) break;
+    if (!(await link.isVisible().catch(() => false))) break;
+    try {
+      await link.click({ timeout: 5_000 });
+      clicked += 1;
+      await page.waitForTimeout(500);
+    } catch {
+      break;
+    }
+  }
+  // Wait for at least one real $ cost (not Tyrewise 6.65) to appear.
+  try {
+    await page.waitForFunction(() => {
+      const t = String(document.body?.innerText || "");
+      for (const m of t.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
+        const n = Number(m[1]);
+        if (n > 0 && Math.abs(n - 6.65) > 0.001) return true;
+      }
+      return false;
+    }, { timeout: 12_000 });
+  } catch {
+    /* some sizes may only have Get Cost failures */
+  }
+  await page.waitForTimeout(400);
+  const left = await page.getByText(/Get Cost/i).count();
+  log(`  Get Cost clicked ×${clicked}, remaining ×${left}`);
+}
+
+async function readResultRows(page) {
+  return page.evaluate(() => {
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const bySku = new Map();
+    const remember = (row) => {
+      if (!row?.sku) return;
+      const prev = bySku.get(row.sku);
+      const score = (r) => (/\$\s*\d/.test(r.cost || "") ? 2 : /Get Cost/i.test(r.cost || "") ? 1 : 0);
+      if (!prev || score(row) >= score(prev)) bySku.set(row.sku, row);
+    };
+
+    for (const table of document.querySelectorAll("table")) {
+      let headers = [...table.querySelectorAll("th")].map((th) => norm(th.textContent).toUpperCase());
+      if (!headers.length) {
+        const first = table.querySelector("tr");
+        if (first) headers = [...first.querySelectorAll("td, th")].map((c) => norm(c.textContent).toUpperCase());
+      }
+      if (!headers.some((h) => h.includes("COST")) || !headers.some((h) => h.includes("SIZE"))) continue;
+      const idx = (name) => headers.findIndex((h) => h.includes(name));
+      const iSize = idx("SIZE");
+      const iDesc = idx("DESCRIPTION");
+      const iCost = idx("COST");
+      const iHand = idx("ON HAND") >= 0 ? idx("ON HAND") : idx("HAND");
+      for (const tr of table.querySelectorAll("tbody tr, tr")) {
+        const cells = [...tr.querySelectorAll("td")];
+        if (cells.length < 3) continue;
+        const sizeCell = norm(cells[iSize]?.innerText || cells[0]?.innerText);
+        if (!/\d/.test(sizeCell) || /^SIZE$/i.test(sizeCell)) continue;
+        const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(sizeCell);
+        const sizeMatch = /(\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?|\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(sizeCell);
+        remember({
+          sku: skuMatch ? skuMatch[1] : "",
+          size: sizeMatch ? sizeMatch[1].replace(/\s+/g, "") : "",
+          description: norm(cells[iDesc]?.innerText || ""),
+          cost: norm(cells[iCost]?.innerText || ""),
+          onHand: norm(cells[iHand]?.innerText || ""),
+        });
+      }
+    }
+
+    for (const block of document.querySelectorAll("div, tr, li, article, section, td")) {
+      const text = norm(block.innerText);
+      if (!/SKU:/i.test(text) || text.length > 900) continue;
+      if (!/\$\s*\d/.test(text) && !/Get Cost/i.test(text)) continue;
+      const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
+      if (!skuMatch) continue;
+      const sizeMatch = /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(text);
+      let cost = /Get Cost/i.test(text) ? "Get Cost ..." : "";
+      for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
+        const n = Number(m[1]);
+        if (n > 0 && Math.abs(n - 6.65) > 0.001) {
+          cost = `$${m[1]}`;
+          break;
+        }
+      }
+      const stockMatch = /(\d+)\+\s*More\s+Available|(\d+)\s+More\s+Available|(\d+)\+(?!\d)/i.exec(text);
+      const descMatch = /Yokohama\s+\d{3}\/\d{2}R\d{2}[^\n$]{0,80}/i.exec(text);
+      remember({
+        sku: skuMatch[1],
+        size: sizeMatch ? sizeMatch[1] : "",
+        description: descMatch ? norm(descMatch[0]) : text.slice(0, 180),
+        cost,
+        onHand: stockMatch ? stockMatch[0] : "",
+      });
+    }
+
+    return [...bySku.values()];
+  });
 }
 
 /** Keep only absolute http(s) product picture URLs. */
@@ -193,268 +656,6 @@ function harvestImagesFromJson(value, into, base = YOKOHAMA) {
   }
 }
 
-/** Turn a Yokohama description + size/sku into a normalised supplier row. */
-function convertYokohamaRow(raw) {
-  const parsed = parseYokoFields(raw || {});
-  if (!parsed) return null;
-  return {
-    supplier: "Yokohama",
-    category: parsed.size.endsWith("C") || parsed.size.includes(".5") ? "Light Truck & TBR" : "Car & 4WD",
-    sku: parsed.sku,
-    size: parsed.size,
-    brand: "Yokohama",
-    pattern: parsed.pattern || "",
-    variant: null,
-    load_speed: parsed.loadSpeed || null,
-    ply: null,
-    features: parsed.features,
-    oe_fitments: null,
-    cost_ex: parsed.costEx,
-    special: false,
-    usual_ex: null,
-    rrp_incl: null,
-    tyrewise_ex: parsed.tyrewise,
-    stock: parsed.stock,
-    image: normalizeImageUrl(raw?.image),
-  };
-}
-
-async function loadPlaywright() {
-  try {
-    return require("playwright");
-  } catch {
-    const err = new Error(
-      "Playwright is not installed. On the workshop PC run:\n" +
-        "  npm install -D playwright\n" +
-        "  npx playwright install chromium"
-    );
-    err.code = "PLAYWRIGHT_MISSING";
-    throw err;
-  }
-}
-
-async function openSearchTyres(page) {
-  // Angular SPA: search UI only appears after clicking SEARCH TYRES.
-  const tab = page.getByRole("button", { name: /SEARCH TYRES/i }).or(page.getByText(/SEARCH TYRES/i));
-  if (await tab.count()) {
-    await tab.first().click();
-    await page.waitForTimeout(800);
-  } else {
-    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
-  }
-  // Wait for something that only exists on the search screen.
-  await page
-    .getByText(/Quick Size|Common Searches|Manufacturer|Tyre Search|LOAD INDEX/i)
-    .first()
-    .waitFor({ state: "visible", timeout: 30_000 })
-    .catch(() => {});
-}
-
-async function ensureLoggedIn(page, { username, password }) {
-  // Land on WebOrder; COSTAR shows User Name / Password when the session is empty.
-  await page.goto(YOKOHAMA + "/WebOrder/", { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
-  await page.waitForTimeout(1000);
-  if (!(await page.locator('input[type="password"]:visible').count())) {
-    await page.goto(SEARCH_URL, { waitUntil: "domcontentloaded", timeout: 120_000 }).catch(() => {});
-    await page.waitForTimeout(800);
-  }
-
-  const passwordBox = page.locator('input[type="password"]:visible').first();
-  if (await passwordBox.count()) {
-    // COSTAR login: labelled "User Name" + "Password" + "Login".
-    let userBox = page.getByLabel(/user\s*name/i).first();
-    if (!(await userBox.count())) {
-      userBox = page.getByPlaceholder(/user\s*name|account|username/i).first();
-    }
-    if (!(await userBox.count())) {
-      const userCandidates = [
-        'input[name="Username"]:visible',
-        'input[name="UserName"]:visible',
-        'input[name="username"]:visible',
-        'input[name="Account"]:visible',
-        'input[name="account"]:visible',
-        'input[name="AccountNumber"]:visible',
-        'input[id="Username"]:visible',
-        'input[id="UserName"]:visible',
-        'input[type="email"]:visible',
-        'input[type="text"]:visible',
-        'input[type="number"]:visible',
-      ];
-      for (const sel of userCandidates) {
-        const loc = page.locator(sel).first();
-        if (await loc.count()) {
-          userBox = loc;
-          break;
-        }
-      }
-    }
-    if (!(await userBox.count())) {
-      const names = await page.locator("input").evaluateAll((els) =>
-        els.map((el) => ({
-          type: el.type,
-          name: el.name,
-          id: el.id,
-          visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length),
-        }))
-      );
-      throw new Error(`Yokohama login form not found. Inputs: ${JSON.stringify(names)}`);
-    }
-
-    await userBox.click({ timeout: 10_000 });
-    await userBox.fill("");
-    await userBox.pressSequentially(String(username), { delay: 30 });
-    await passwordBox.click();
-    await passwordBox.fill("");
-    await passwordBox.pressSequentially(String(password), { delay: 30 });
-
-    const loginBtn = page
-      .getByRole("button", { name: /^log\s*in$/i })
-      .or(page.locator('input[type="submit"][value*="Log" i]:visible'))
-      .or(page.locator('button[type="submit"]:visible, input[type="submit"]:visible'))
-      .first();
-    if (await loginBtn.count()) {
-      await Promise.all([
-        page.waitForLoadState("domcontentloaded").catch(() => {}),
-        loginBtn.click(),
-      ]);
-    } else {
-      await passwordBox.press("Enter");
-    }
-
-    // Do NOT treat "still on /WebOrder" as success — the login page is already there.
-    try {
-      await page.locator('input[type="password"]:visible').waitFor({ state: "hidden", timeout: 30_000 });
-    } catch {
-      /* still on login — checked below */
-    }
-    await page.getByText(/SEARCH TYRES|Tyre Search|Quick Size/i).first().waitFor({ state: "visible", timeout: 8_000 }).catch(() => {});
-    await page.waitForTimeout(500);
-  }
-
-  if (await page.locator('input[type="password"]:visible').count()) {
-    const hint = await page.evaluate(() => {
-      const body = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 280);
-      const err =
-        [...document.querySelectorAll(".validation-summary-errors, .error, .alert, [class*='error'], [class*='Error'], [class*='invalid']")]
-          .map((el) => (el.innerText || "").trim())
-          .filter(Boolean)[0] || "";
-      const userVal = document.querySelector('input[type="text"], input[type="email"], input:not([type])')?.value || "";
-      return { url: location.href, title: document.title, err, body, userLen: String(userVal).length };
-    });
-    const detail = hint.err || hint.body;
-    throw new Error(
-      `Yokohama login failed — check YOKOHAMA_USERNAME / YOKOHAMA_PASSWORD in .env` +
-        ` (user length ${String(username).length}, filled field length ${hint.userLen})` +
-        ` (page: ${hint.title || hint.url})` +
-        (detail ? ` — ${detail}` : "") +
-        `. Retry with: node scripts\\scrape-yokohama.js --headed --keep-open 205/55R16`
-    );
-  }
-
-  await openSearchTyres(page);
-}
-
-async function describeControls(page) {
-  return page.evaluate(() => {
-    const vis = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-    const pick = (el) => ({
-      tag: el.tagName.toLowerCase(),
-      type: el.getAttribute("type") || "",
-      name: el.getAttribute("name") || "",
-      id: el.id || "",
-      role: el.getAttribute("role") || "",
-      className: String(el.className || "").slice(0, 80),
-      placeholder: el.getAttribute("placeholder") || "",
-      visible: vis(el),
-      value: String(el.value || "").slice(0, 40),
-      text: String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40),
-    });
-    return {
-      url: location.href,
-      title: document.title,
-      inputs: [...document.querySelectorAll("input, select, textarea, [contenteditable='true'], [role='combobox']")].map(pick),
-      buttons: [...document.querySelectorAll("button, a, input[type='button'], input[type='submit']")]
-        .filter(vis)
-        .map(pick)
-        .slice(0, 40),
-    };
-  });
-}
-
-/** Parse "205/55R16" (or "205/55R16C") into width / profile / rim. */
-function parseSizeParts(size) {
-  const m = String(size || "")
-    .toUpperCase()
-    .replace(/\s+/g, "")
-    .match(/^(\d{3})\/(\d{2})R(\d{2}(?:\.5)?)C?$/);
-  if (!m) return null;
-  return { width: m[1], profile: m[2], rim: m[3].replace(/\.0$/, "") };
-}
-
-/** Portal main search accepts compact size like 2055516 (see example "Yokohama 2056515 ES32"). */
-function compactSizeQuery(size) {
-  const parts = parseSizeParts(size);
-  if (!parts) return String(size || "").replace(/[^\d]/g, "");
-  return `${parts.width}${parts.profile}${parts.rim.replace(".", "")}`;
-}
-
-/**
- * Fill the main Tyre Search box (white input under "Tyre Search"), then the caller clicks Search.
- * Example value: 2055516 for 205/55R16.
- */
-async function fillSearchQuery(page, q) {
-  const compact = compactSizeQuery(q);
-  if (!compact) throw new Error(`Cannot build Yokohama search text for: ${q}`);
-
-  // Close Quick Size modal if a previous attempt left it open.
-  const closeQuick = page.locator('text=Quick Size (0-9 Only)').locator("xpath=ancestor::div[1]").getByText(/^×$|^x$/i);
-  if (await closeQuick.count()) await closeQuick.first().click().catch(() => {});
-  await page.keyboard.press("Escape").catch(() => {});
-  await page.waitForTimeout(200);
-
-  const byLabel = page.getByLabel(/tyre search/i);
-  const visibleInputs = page.locator('input[type="text"]:visible, input:not([type]):visible, input[type="search"]:visible');
-  let box = null;
-  if (await byLabel.count()) box = byLabel.first();
-  else if (await visibleInputs.count()) box = visibleInputs.first();
-
-  if (!box) {
-    // Angular may use a contenteditable / custom control; click near the Tyre Search label.
-    const label = page.getByText(/^Tyre Search$/i).first();
-    if (await label.count()) {
-      const boxNear = label.locator("xpath=following::input[1]");
-      if (await boxNear.count()) box = boxNear;
-    }
-  }
-  if (!box) throw new Error("Tyre Search input not found");
-
-  await box.click({ timeout: 10_000 });
-  await box.fill("");
-  await box.fill(compact);
-  await page.waitForTimeout(200);
-}
-
-async function searchSize(page, size) {
-  const q = String(size).trim();
-  await openSearchTyres(page);
-  await page.getByText(/Tyre Search|Quick Size|Search/i).first().waitFor({ state: "visible", timeout: 30_000 });
-
-  await fillSearchQuery(page, q);
-
-  const searchBtn = page.getByRole("button", { name: /^Search$/i }).or(page.locator('input[value="Search"]')).first();
-  if (await searchBtn.count()) await searchBtn.click();
-  else await page.keyboard.press("Enter");
-  await page.waitForTimeout(1500);
-
-  const hasGetCost = await page.getByText(/Get Cost/i).count();
-  const hasSku = await page.getByText(/SKU:/i).count();
-  if (!hasGetCost && !hasSku) {
-    const dump = await describeControls(page);
-    throw new Error(`No search results for ${q} (tried ${compactSizeQuery(q)}). Page controls: ${JSON.stringify(dump)}`);
-  }
-}
-
-/** Count product-looking pictures (skip tiny icons). */
 async function countProductImages(page) {
   return page.evaluate(() => {
     let n = 0;
@@ -471,13 +672,10 @@ async function countProductImages(page) {
   });
 }
 
-/**
- * Portal has a compact list (no photos) and a detail/picture layout.
- * Prefer the layout that shows tread photos in DESCRIPTION.
- */
+/** Switch list → detail/picture layout (only during the photo pass). */
 async function preferPictureView(page, log = () => {}) {
   let imgs = await countProductImages(page);
-  if (imgs >= 2) return imgs;
+  if (imgs >= 1) return imgs;
 
   const tryClick = async (loc, label) => {
     const n = await loc.count();
@@ -488,7 +686,7 @@ async function preferPictureView(page, log = () => {}) {
         await el.click({ timeout: 3_000 });
         await page.waitForTimeout(700);
         imgs = await countProductImages(page);
-        if (imgs >= 2) {
+        if (imgs >= 1) {
           log(`  switched to picture view via ${label} (${imgs} photos)`);
           return true;
         }
@@ -499,7 +697,6 @@ async function preferPictureView(page, log = () => {}) {
     return false;
   };
 
-  // Title / aria-label toggles
   if (
     await tryClick(
       page.locator(
@@ -511,7 +708,6 @@ async function preferPictureView(page, log = () => {}) {
     return imgs;
   }
 
-  // Icon-only toolbar buttons near Search (list / detail view switches)
   if (
     await tryClick(
       page.locator(
@@ -523,235 +719,8 @@ async function preferPictureView(page, log = () => {}) {
     return imgs;
   }
 
-  // Last resort: click small icon buttons that are not Search/Clear/Add To Order
-  const iconBtns = page.locator("button:visible, a:visible, i:visible, span:visible").filter({
-    hasNotText: /Search|Clear|Add To Order|Get Cost|More Available|Tyre Search|Quick Size|SKU:|Yokohama|Log|Sign/i,
-  });
-  const iconCount = await iconBtns.count();
-  for (let i = 0; i < Math.min(iconCount, 12); i++) {
-    const el = iconBtns.nth(i);
-    const box = await el.boundingBox().catch(() => null);
-    if (!box || box.width > 48 || box.height > 48) continue;
-    // Prefer top toolbar (y small)
-    if (box.y > 220) continue;
-    try {
-      await el.click({ timeout: 2_000 });
-      await page.waitForTimeout(700);
-      imgs = await countProductImages(page);
-      if (imgs >= 2) {
-        log(`  switched to picture view via icon (${imgs} photos)`);
-        return imgs;
-      }
-    } catch {
-      /* next */
-    }
-  }
-
   log(`  picture view not found (${imgs} product photos on screen)`);
   return imgs;
-}
-
-async function revealAllCosts(page) {
-  // Re-query each time — Angular rebuilds rows after each Get Cost click.
-  for (let pass = 0; pass < 8; pass++) {
-    const links = page.getByText(/^Get Cost/i);
-    const n = await links.count();
-    if (!n) break;
-    let clicked = 0;
-    for (let i = 0; i < n; i++) {
-      const link = links.nth(i);
-      if (!(await link.isVisible().catch(() => false))) continue;
-      try {
-        await link.click({ timeout: 5_000 });
-        clicked += 1;
-        await page.waitForTimeout(450);
-      } catch {
-        /* row may have refreshed */
-      }
-    }
-    if (!clicked) break;
-    await page.waitForTimeout(300);
-  }
-  // Let late cost XHRs settle.
-  await page.waitForTimeout(600);
-}
-
-async function readResultRows(page) {
-  // Lazy images often need a scroll before src resolves.
-  await page.evaluate(() => {
-    for (const img of document.querySelectorAll("img")) {
-      try {
-        img.scrollIntoView({ block: "nearest", inline: "nearest" });
-      } catch {
-        /* ignore */
-      }
-    }
-  });
-  await page.waitForTimeout(400);
-
-  return page.evaluate(() => {
-    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
-    const absUrl = (src) => {
-      if (!src || src.startsWith("data:")) return "";
-      try {
-        return new URL(src, location.href).href;
-      } catch {
-        return src;
-      }
-    };
-    const imgSrc = (img) => {
-      const srcset = String(img.getAttribute("srcset") || "")
-        .split(",")[0]
-        ?.trim()
-        .split(/\s+/)[0];
-      return (
-        img.currentSrc ||
-        img.getAttribute("data-src") ||
-        img.getAttribute("data-lazy-src") ||
-        img.getAttribute("data-original") ||
-        img.getAttribute("ng-src") ||
-        srcset ||
-        img.src ||
-        img.getAttribute("src") ||
-        ""
-      );
-    };
-    /** Largest non-icon picture under a result row. */
-    const bestImage = (root) => {
-      if (!root) return "";
-      let best = "";
-      let bestArea = 0;
-      for (const img of root.querySelectorAll("img")) {
-        const src = absUrl(imgSrc(img));
-        if (!src) continue;
-        if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale|avatar/i.test(src)) continue;
-        const w = img.naturalWidth || Number(img.getAttribute("width")) || img.width || 0;
-        const h = img.naturalHeight || Number(img.getAttribute("height")) || img.height || 0;
-        const area = w * h;
-        if (area > bestArea || (!best && !area)) {
-          best = src;
-          bestArea = area || 1;
-        }
-      }
-      // CSS background-image fallback (some Angular cards).
-      if (!best) {
-        for (const el of [root, ...root.querySelectorAll("[style*='background']")]) {
-          const bg = String(getComputedStyle(el).backgroundImage || "");
-          const m = /url\(["']?(https?:[^"')]+)/i.exec(bg);
-          if (m && !/icon|sprite|logo|blank/i.test(m[1])) return m[1];
-        }
-      }
-      return best;
-    };
-    /** Prefer a container that mentions this SKU and also has a product photo. */
-    const imageForSku = (sku) => {
-      if (!sku) return "";
-      const needles = [`SKU: ${sku}`, `SKU:${sku}`, sku];
-      let bestEl = null;
-      let bestScore = Infinity;
-      for (const el of document.querySelectorAll("tr, td, div, li, article, section")) {
-        const text = norm(el.innerText);
-        if (text.length < 8 || text.length > 900) continue;
-        if (!needles.some((n) => text.includes(n))) continue;
-        // Must look like a product row, not the whole page chrome.
-        if (!/\d{3}\/\d{2}R/i.test(text) && !/Yokohama/i.test(text)) continue;
-        const hasImg = el.querySelector("img") ? 1 : 0;
-        const score = text.length - hasImg * 400;
-        if (score < bestScore) {
-          bestScore = score;
-          bestEl = el;
-        }
-      }
-      if (!bestEl) return "";
-      // Walk up a few parents if the tightest text node has no img.
-      let node = bestEl;
-      for (let i = 0; i < 6 && node; i++) {
-        const src = bestImage(node);
-        if (src) return src;
-        node = node.parentElement;
-      }
-      return "";
-    };
-
-    const rows = [];
-    const tables = [...document.querySelectorAll("table")];
-    for (const table of tables) {
-      const headers = [...table.querySelectorAll("th")].map((th) => norm(th.textContent).toUpperCase());
-      if (!headers.some((h) => h.includes("COST")) || !headers.some((h) => h.includes("SIZE"))) continue;
-      const idx = (name) => headers.findIndex((h) => h.includes(name));
-      const iSize = idx("SIZE");
-      const iDesc = idx("DESCRIPTION");
-      const iCost = idx("COST");
-      const iHand = idx("ON HAND") >= 0 ? idx("ON HAND") : idx("HAND");
-      for (const tr of table.querySelectorAll("tbody tr, tr")) {
-        const cells = [...tr.querySelectorAll("td")];
-        if (cells.length < 3) continue;
-        const sizeCell = norm(cells[iSize]?.innerText || cells[0]?.innerText);
-        if (!/\d/.test(sizeCell)) continue;
-        const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(sizeCell);
-        const sizeMatch = /(\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?|\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(sizeCell);
-        const sku = skuMatch ? skuMatch[1] : "";
-        const descCell = cells[iDesc] || tr;
-        rows.push({
-          sku,
-          size: sizeMatch ? sizeMatch[1].replace(/\s+/g, "") : "",
-          description: norm(cells[iDesc]?.innerText || ""),
-          cost: norm(cells[iCost]?.innerText || ""),
-          onHand: norm(cells[iHand]?.innerText || ""),
-          image: bestImage(descCell) || bestImage(tr) || imageForSku(sku),
-        });
-      }
-    }
-    // Angular / CSS-grid fallback: one entry per SKU (prefer blocks that include a photo).
-    if (!rows.length) {
-      const bySku = new Map();
-      const blocks = [...document.querySelectorAll("div, tr, li, article, section, td")];
-      for (const block of blocks) {
-        const text = norm(block.innerText);
-        if (!/SKU:/i.test(text) || text.length > 900) continue;
-        if (!/\$\s*\d/.test(text) && !/Get Cost/i.test(text)) continue;
-        const skuMatch = /SKU:\s*([A-Z0-9_-]+)/i.exec(text);
-        if (!skuMatch) continue;
-        const sku = skuMatch[1];
-        const hasImg = block.querySelector("img") ? 1 : 0;
-        const score = text.length - hasImg * 400;
-        const prev = bySku.get(sku);
-        if (prev && prev.score <= score) continue;
-        const sizeMatch = /(\d{3}\/\d{2}R\d{2}(?:\.5)?C?)/i.exec(text);
-        let cost = "";
-        for (const m of text.matchAll(/\$\s*(\d+(?:\.\d+)?)/g)) {
-          const n = Number(m[1]);
-          if (n > 0 && Math.abs(n - 6.65) > 0.001) {
-            cost = `$${m[1]}`;
-            break;
-          }
-        }
-        const stockMatch = /(\d+)\+\s*More\s+Available|(\d+)\s+More\s+Available|(\d+)\+(?!\d)/i.exec(text);
-        const onHand = stockMatch ? stockMatch[0] : "";
-        const descMatch = /Yokohama\s+\d{3}\/\d{2}R\d{2}[^\n$]{0,80}/i.exec(text);
-        bySku.set(sku, {
-          score,
-          row: {
-            sku,
-            size: sizeMatch ? sizeMatch[1] : "",
-            description: descMatch ? norm(descMatch[0]) : text.slice(0, 180),
-            cost,
-            onHand,
-            image: bestImage(block) || imageForSku(sku),
-          },
-        });
-      }
-      for (const { row } of bySku.values()) {
-        if (row.cost) rows.push(row);
-      }
-    }
-
-    // Last pass: fill any missing pictures by SKU.
-    for (const row of rows) {
-      if (!row.image && row.sku) row.image = imageForSku(row.sku);
-    }
-    return rows;
-  });
 }
 
 function pictureFileName(brand, pattern) {
@@ -763,13 +732,41 @@ function pictureFileName(brand, pattern) {
   return `${base || "tyre"}.webp`;
 }
 
+async function screenshotLargestProductImage(page) {
+  const handle = await page.evaluateHandle(() => {
+    let best = null;
+    let bestArea = 0;
+    for (const img of document.querySelectorAll("img")) {
+      const src = img.currentSrc || img.src || "";
+      if (!src || src.startsWith("data:")) continue;
+      if (/icon|sprite|logo|blank|placeholder|1x1|prohibited|sale|avatar|favicon/i.test(src)) continue;
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      const area = w * h;
+      if (area > bestArea && w >= 60 && h >= 60) {
+        bestArea = area;
+        best = img;
+      }
+    }
+    return best;
+  });
+  const el = handle.asElement();
+  if (!el) return null;
+  try {
+    return await el.screenshot({ type: "png", timeout: 5_000 });
+  } catch {
+    return null;
+  } finally {
+    await handle.dispose().catch(() => {});
+  }
+}
+
 /**
- * Download product photos on the workshop PC (NZ IP + dealer session).
- * Saves WebP files under outDir/yokohama-images/ for the Admin zip upload.
+ * Save tread photos under outDir/yokohama-images/.
+ * Accepts already-converted priced rows (preferred) or raw portal rows.
  */
-async function downloadLocalPictures({ page, rawRows, imageBySku, outDir, log = () => {} }) {
+async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, log = () => {} }) {
   const fs = require("fs");
-  const path = require("path");
   let sharp;
   try {
     sharp = require("sharp");
@@ -781,22 +778,28 @@ async function downloadLocalPictures({ page, rawRows, imageBySku, outDir, log = 
   const imgDir = path.join(outDir, "yokohama-images");
   fs.mkdirSync(imgDir, { recursive: true });
 
-  const converted = [];
-  for (const raw of rawRows || []) {
-    const row = convertYokohamaRow(raw);
-    if (row) converted.push({ ...row, _rawSku: raw.sku || row.sku });
+  const list = [];
+  if (rows?.length) {
+    for (const row of rows) {
+      if (row?.brand && row?.pattern) list.push(row);
+    }
+  } else {
+    for (const raw of rawRows || []) {
+      const row = convertYokohamaRow(raw);
+      if (row) list.push({ ...row, image: raw.image || row.image });
+    }
   }
 
   const pictures = [];
   const seen = new Set();
-  for (const row of converted) {
+  for (const row of list) {
     const pattern = nicePattern(row.pattern);
     if (!pattern) continue;
     const key = `${row.brand}|${pattern}`.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const sku = String(row._rawSku || row.sku || "").trim();
+    const sku = String(row.sku || "").trim();
     let url =
       normalizeImageUrl(row.image) ||
       (sku ? imageBySku.get(sku.toUpperCase()) || imageBySku.get(sku) : null) ||
@@ -812,19 +815,23 @@ async function downloadLocalPictures({ page, rawRows, imageBySku, outDir, log = 
       }
     }
 
-    // Fallback: screenshot the product img still on screen for this SKU.
     if ((!buffer || buffer.length < 1500) && sku) {
       try {
         const anchor = page.getByText(new RegExp(`SKU:\\s*${sku}`, "i")).first();
         if (await anchor.count()) {
-          const img = anchor.locator("xpath=ancestor::tr[1]//img").or(anchor.locator("xpath=ancestor::div[contains(@class,'row') or contains(@class,'item')][1]//img")).first();
-          if (await img.count()) {
-            buffer = await img.screenshot({ type: "png", timeout: 5_000 });
-          }
+          const img = anchor
+            .locator("xpath=ancestor::tr[1]//img")
+            .or(anchor.locator("xpath=ancestor::div[contains(@class,'row') or contains(@class,'item')][1]//img"))
+            .first();
+          if (await img.count()) buffer = await img.screenshot({ type: "png", timeout: 5_000 });
         }
       } catch {
         /* no on-screen image */
       }
+    }
+
+    if (!buffer || buffer.length < 1500) {
+      buffer = await screenshotLargestProductImage(page);
     }
 
     if (!buffer || buffer.length < 1500) continue;
@@ -847,14 +854,62 @@ async function downloadLocalPictures({ page, rawRows, imageBySku, outDir, log = 
     pictures.push({ brand: row.brand, pattern, file: `yokohama-images/${file}` });
   }
 
-  log(`  saved ${pictures.length} local photo(s) under yokohama-images/`);
+  if (pictures.length) log(`  saved ${pictures.length} local photo(s) under yokohama-images/`);
   return pictures;
 }
 
-/** Zip price JSON + local photos for a single Admin upload. */
+/** Second pass: one search per tread pattern after prices are done. */
+async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log = () => {} }) {
+  const { nicePattern } = require("./tyre-prices");
+  const targets = new Map();
+  for (const row of pricedRows || []) {
+    const pattern = nicePattern(row.pattern);
+    if (!pattern) continue;
+    const key = pattern.toLowerCase();
+    if (!targets.has(key)) targets.set(key, { ...row, pattern });
+  }
+
+  // First: download any URLs already harvested during the price pass (no picture-view).
+  const fromApi = await downloadLocalPictures({
+    page,
+    rows: [...targets.values()].map((row) => ({
+      ...row,
+      image: row.sku ? imageBySku.get(String(row.sku).toUpperCase()) : null,
+    })),
+    imageBySku,
+    outDir,
+    log,
+  });
+  const byKey = new Map(fromApi.map((p) => [`${p.brand}|${p.pattern}`.toLowerCase(), p]));
+  log(`Photo pass: ${targets.size} pattern(s); ${byKey.size} from API URLs`);
+
+  let i = 0;
+  for (const row of targets.values()) {
+    i += 1;
+    const key = `${row.brand}|${row.pattern}`.toLowerCase();
+    if (byKey.has(key)) continue;
+    log(`Photo ${i}/${targets.size}: ${row.pattern} (${row.size} ${row.sku || ""})`);
+    try {
+      await searchSize(page, row.size, log);
+      await preferPictureView(page, log);
+      const batch = await downloadLocalPictures({
+        page,
+        rows: [row],
+        imageBySku,
+        outDir,
+        log,
+      });
+      for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
+    } catch (err) {
+      log(`  photo failed: ${err.message}`);
+    }
+  }
+  return [...byKey.values()];
+}
+
+/** Zip JSON (+ optional yokohama-images) for Admin upload. */
 async function writeUploadZip({ outDir, payload, pictures = [] }) {
   const fs = require("fs");
-  const path = require("path");
   const archiver = require("archiver");
   const zipPath = path.join(outDir, "yokohama-tyre-upload.zip");
   await new Promise((resolve, reject) => {
@@ -874,8 +929,7 @@ async function writeUploadZip({ outDir, payload, pictures = [] }) {
 }
 
 /**
- * Scrape Yokohama dealer costs for the given sizes.
- * @returns {{ rows: object[], raw: object[], sizesTried: string[] }}
+ * Scrape Yokohama dealer costs (and optionally photos) for the given sizes.
  */
 async function scrapeYokohama({
   username,
@@ -884,6 +938,7 @@ async function scrapeYokohama({
   headed = false,
   keepOpen = false,
   screenshotDir = null,
+  capturePhotos = false,
   log = () => {},
 }) {
   if (!username || !password) throw new Error("Yokohama username/password required");
@@ -901,13 +956,12 @@ async function scrapeYokohama({
   const page = await context.newPage();
   const apiSamples = [];
   const imageBySku = new Map();
-  const networkImages = [];
   const snap = async (name) => {
     if (!screenshotDir) return;
     try {
       const fs = require("fs");
       fs.mkdirSync(screenshotDir, { recursive: true });
-      const file = require("path").join(screenshotDir, `yokohama-${name}.png`);
+      const file = path.join(screenshotDir, `yokohama-${name}.png`);
       await page.screenshot({ path: file, fullPage: true });
       log(`  screenshot: ${file}`);
     } catch (err) {
@@ -917,12 +971,9 @@ async function scrapeYokohama({
   page.on("response", async (res) => {
     try {
       const url = res.url();
-      if (!/dealers\.yokohama\.co\.nz|yokohama\.co\.nz/i.test(url)) return;
+      if (!/dealers\.yokohama\.co\.nz/i.test(url)) return;
       const ct = String(res.headers()["content-type"] || "");
-      if (/^image\//i.test(ct)) {
-        if (!/icon|sprite|logo|blank|1x1|favicon/i.test(url)) networkImages.push(url);
-        return;
-      }
+      if (/^image\//i.test(ct)) return;
       if (!/json|javascript|text/i.test(ct) && !/product|search|tyre|item|catalog|cost|price/i.test(url)) return;
       const body = await res.text();
       if (!body || body.length > 2_000_000) return;
@@ -938,8 +989,11 @@ async function scrapeYokohama({
   const raw = [];
   const seen = new Set();
   let lastError = null;
+  let sizesOk = 0;
+  let sizesEmpty = 0;
   let pictures = [];
   try {
+    log(capturePhotos ? "Yokohama scrape — prices first, then photos" : "Yokohama scrape — prices only");
     log("Logging in to Yokohama dealers…");
     try {
       await ensureLoggedIn(page, { username, password });
@@ -948,81 +1002,80 @@ async function scrapeYokohama({
       await snap("login-failed");
       log(`  ${err.message}`);
       if (headed || keepOpen) {
-        log("Browser staying open 90s so you can check the login page (or press Ctrl+C)…");
+        log("Browser staying open 90s so you can check the login page…");
         await page.waitForTimeout(90_000);
       }
       throw err;
     }
     await snap("after-login");
+
     for (const size of sizes) {
       log(`Search ${size}`);
       try {
-        await searchSize(page, size);
+        await searchSize(page, size, log);
         await snap(`after-search-${size.replace(/[^\w]+/g, "-")}`);
-        await preferPictureView(page, log);
-        const pageImgs = await countProductImages(page);
-        log(`  page product imgs: ${pageImgs}; api image skus: ${imageBySku.size}`);
-        await revealAllCosts(page);
-        const found = await readResultRows(page);
+        await revealAllCosts(page, log);
+        const allFound = await readResultRows(page);
+        const found = filterRowsForSize(allFound, size);
+        if (allFound.length && !found.length) {
+          log(`  skipped ${allFound.length} leftover SKU(s) not matching ${size}`);
+        }
         for (const r of found) {
           if (!r.image && r.sku) {
             const fromApi = imageBySku.get(String(r.sku).toUpperCase());
             if (fromApi) r.image = fromApi;
-          }
-          // Prefer a network image URL if the row still has none.
-          if (!r.image && networkImages.length) {
-            /* kept for debug; SKU mapping comes from API harvest */
           }
           const key = `${r.sku}|${r.size}|${r.cost}`;
           if (seen.has(key)) continue;
           seen.add(key);
           raw.push({ ...r, searched: size });
         }
-        const withImg = found.filter((r) => r.image).length;
-        log(`  ${found.length} row(s), ${withImg} with photo URLs`);
-
-        // Grab photos while this size's results (and session cookies) are live.
-        if (screenshotDir && found.length) {
-          const batch = await downloadLocalPictures({
-            page,
-            rawRows: found,
-            imageBySku,
-            outDir: screenshotDir,
-            log,
-          });
-          const byKey = new Map(pictures.map((p) => [`${p.brand}|${p.pattern}`.toLowerCase(), p]));
-          for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
-          pictures = [...byKey.values()];
-        }
+        const pricedHere = found.filter((r) => convertYokohamaRow(r)).length;
+        const sampleCost = found.map((r) => r.cost).filter(Boolean).slice(0, 3).join(" | ");
+        log(`  ${found.length} raw / ${pricedHere} priced for ${size}${sampleCost ? ` [${sampleCost}]` : ""}`);
+        if (pricedHere) sizesOk += 1;
+        else sizesEmpty += 1;
       } catch (err) {
         lastError = err;
+        sizesEmpty += 1;
         log(`  failed: ${err.message}`);
         await snap(`fail-${size.replace(/[^\w]+/g, "-")}`);
       }
     }
-    if (screenshotDir) {
+    log(`Size summary: ${sizesOk} with prices, ${sizesEmpty} empty/failed (of ${sizes.length})`);
+
+    const rowsSoFar = [];
+    for (const r of raw) {
+      const row = convertYokohamaRow(r);
+      if (row) rowsSoFar.push(row);
+    }
+
+    if (capturePhotos && screenshotDir && rowsSoFar.length) {
+      pictures = await capturePatternPhotos({
+        page,
+        pricedRows: rowsSoFar,
+        imageBySku,
+        outDir: screenshotDir,
+        log,
+      });
+      log(`Photos saved: ${pictures.length} pattern(s)`);
       try {
         const fs = require("fs");
-        const debugFile = require("path").join(screenshotDir, "yokohama-image-debug.json");
         fs.writeFileSync(
-          debugFile,
+          path.join(screenshotDir, "yokohama-image-debug.json"),
           JSON.stringify(
-            {
-              imageBySku: Object.fromEntries(imageBySku),
-              networkImages: networkImages.slice(0, 80),
-              pictures,
-            },
+            { imageBySku: Object.fromEntries(imageBySku), pictures },
             null,
             2
           )
         );
-        log(`  image debug: ${debugFile}`);
       } catch {
         /* ignore */
       }
     }
+
     if (headed && (keepOpen || lastError || !raw.length)) {
-      log("Browser staying open 90s so you can look (or press Ctrl+C)…");
+      log("Browser staying open 90s so you can look…");
       await page.waitForTimeout(90_000);
     } else if (headed) {
       await page.waitForTimeout(1500);
@@ -1047,12 +1100,16 @@ async function scrapeYokohama({
   };
 }
 
-function buildUploadPayload(rows, scrapedOn = new Date().toISOString().slice(0, 10), pictures = []) {
+function buildUploadPayload(rows, scrapedOn = new Date().toISOString().slice(0, 10), pictures = [], opts = {}) {
+  const picturesOnly = Boolean(opts.picturesOnly);
   return {
-    merge: true,
+    merge: !picturesOnly,
+    picturesOnly,
     scrapedOn,
-    sources: [{ supplier: "Yokohama", scrapedOn, count: rows.length }],
-    rows,
+    sources: picturesOnly
+      ? []
+      : [{ supplier: "Yokohama", scrapedOn, count: rows.length }],
+    rows: picturesOnly ? [] : rows,
     pictures: (pictures || []).map((p) => ({
       brand: p.brand,
       pattern: p.pattern,
@@ -1067,6 +1124,7 @@ module.exports = {
   DEFAULT_SIZES,
   parseSizeParts,
   compactSizeQuery,
+  filterRowsForSize,
   convertYokohamaRow,
   normalizeImageUrl,
   harvestImagesFromJson,

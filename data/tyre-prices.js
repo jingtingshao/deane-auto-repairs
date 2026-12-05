@@ -448,7 +448,9 @@ function searchBySize(rows, query, settings, stockFor = () => 0) {
 function validateUpload(payload) {
   const sources = Array.isArray(payload?.sources) ? payload.sources : [];
   const rows = Array.isArray(payload?.rows) ? payload.rows : [];
-  if (!rows.length) {
+  const picturesOnly = Boolean(payload?.picturesOnly);
+  const listedPictures = Array.isArray(payload?.pictures) ? payload.pictures : [];
+  if (!rows.length && !picturesOnly) {
     const err = new Error("That file has no tyre rows. Upload tyre-price-data.json from the price list folder.");
     err.status = 400;
     throw err;
@@ -470,8 +472,13 @@ function validateUpload(payload) {
     if (!row.supplier || !row.size || row.cost_ex === null) continue;
     clean.push(row);
   }
-  if (!clean.length) {
+  if (!clean.length && !picturesOnly) {
     const err = new Error("No usable tyre rows in that file.");
+    err.status = 400;
+    throw err;
+  }
+  if (picturesOnly && !listedPictures.length && !clean.length) {
+    const err = new Error("That pictures-only upload has no pictures listed.");
     err.status = 400;
     throw err;
   }
@@ -488,7 +495,9 @@ function validateUpload(payload) {
     })),
     scrapedOn,
     /** When true, upload replaces only the suppliers present in this file. */
-    merge: Boolean(payload?.merge),
+    merge: Boolean(payload?.merge) && !picturesOnly,
+    /** When true, only tread pictures are applied — supplier costs stay as they are. */
+    picturesOnly,
   };
 }
 
