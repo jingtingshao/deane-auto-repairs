@@ -11356,11 +11356,12 @@ async function parseTyrePriceUploadFile(file) {
   const JSZip = require("jszip");
   const zip = await JSZip.loadAsync(file.buffer);
   const jsonEntry =
+    zip.file("yokohama-pictures-only.json") ||
     zip.file("yokohama-tyre-price-data.json") ||
     zip.file("tyre-price-data.json") ||
     Object.values(zip.files).find((f) => !f.dir && /\.json$/i.test(f.name) && !/image-debug|api-samples/i.test(f.name));
   if (!jsonEntry) {
-    const err = new Error("That zip has no tyre-price-data.json inside.");
+    const err = new Error("That zip has no tyre price / pictures JSON inside.");
     err.status = 400;
     throw err;
   }
@@ -11726,9 +11727,22 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
     // Pictures-only zip: add tread photos without replacing any supplier costs.
     if (parsed.picturesOnly) {
       if (!pictureBuffers.length) {
-        return res.status(400).json({ error: "That pictures-only zip has no image files inside." });
+        return res.status(400).json({
+          error:
+            "That pictures-only file has no image files inside. Upload yokohama-pictures-only.zip (the zip), not the JSON alone.",
+        });
       }
       await savePictures();
+      // Drop leftover Yokohama logo bars (~2KB) so the site does not keep showing them.
+      let logosCleared = 0;
+      try {
+        const brands = new Set(pictureBuffers.map((p) => String(p.brand || "").trim()).filter(Boolean));
+        for (const brand of brands) {
+          logosCleared += tyreImages.clearTinyLogos({ brand, maxBytes: 4_000 }) || 0;
+        }
+      } catch (err) {
+        console.warn("clearTinyLogos failed:", err.message || err);
+      }
       publicTyreHttpCache = { sig: "", json: "", gzip: null };
       if (!picturesSaved) {
         return res.status(400).json({
@@ -11742,6 +11756,7 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
         rowCount: readTyrePriceRows().length,
         scrapedOn: readTyrePriceState().scrapedOn || scrapedOn,
         picturesSaved,
+        logosCleared,
         pictureErrors: pictureErrors.slice(0, 8),
         changes: null,
         email: { skipped: "Pictures only — prices unchanged" },
@@ -11800,6 +11815,19 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
             `That file only has ${rows.length} tyres, but the shop already has ${oldCount}. ` +
             `Upload yokohama-tyre-upload.zip (merge) or a full tyre-price-data.json. ` +
             `Or press Refresh prices now to re-download Tyremax / Wing / Value / Blairs.`,
+        });
+      }
+    }
+
+    // Final safety net: refuse any upload that would shrink the whole catalogue sharply.
+    {
+      const oldCount = readTyrePriceRows().length;
+      if (oldCount >= 500 && rows.length < oldCount * 0.7) {
+        return res.status(400).json({
+          error:
+            `Refused: that upload would drop the list from ${oldCount} to ${rows.length} tyres. ` +
+            `Press Refresh prices now to restore suppliers, or upload a full merge zip. ` +
+            `For Yokohama photos only, use yokohama-pictures-only.zip.`,
         });
       }
     }

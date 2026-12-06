@@ -1357,17 +1357,26 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, networkImage
 }
 
 /** Zip JSON (+ optional yokohama-images) for Admin upload. */
-async function writeUploadZip({ outDir, payload, pictures = [] }) {
+async function writeUploadZip({ outDir, payload, pictures = [], zipName = "" } = {}) {
   const fs = require("fs");
   const archiver = require("archiver");
-  const zipPath = path.join(outDir, "yokohama-tyre-upload.zip");
+  const picturesOnly = Boolean(payload?.picturesOnly);
+  const name =
+    zipName ||
+    (picturesOnly ? "yokohama-pictures-only.zip" : "yokohama-tyre-upload.zip");
+  const jsonName = picturesOnly ? "yokohama-pictures-only.json" : "yokohama-tyre-price-data.json";
+  const zipPath = path.join(outDir, name);
   await new Promise((resolve, reject) => {
     const out = fs.createWriteStream(zipPath);
     const archive = archiver("zip", { zlib: { level: 9 } });
     out.on("close", resolve);
     archive.on("error", reject);
     archive.pipe(out);
-    archive.append(JSON.stringify(payload, null, 2), { name: "yokohama-tyre-price-data.json" });
+    archive.append(JSON.stringify(payload, null, 2), { name: jsonName });
+    // Keep legacy JSON name too so older Admin parsers still find pictures-only zips.
+    if (picturesOnly) {
+      archive.append(JSON.stringify(payload, null, 2), { name: "yokohama-tyre-price-data.json" });
+    }
     for (const pic of pictures) {
       const abs = path.join(outDir, pic.file);
       if (fs.existsSync(abs)) archive.file(abs, { name: pic.file.replace(/\\/g, "/") });

@@ -5,7 +5,8 @@
  *
  *   node scripts/build-yokohama-public-photos.js
  *
- * Then Admin → Tyre prices → Upload exports\yokohama-tyre-upload.zip
+ * Then Admin → Tyre prices → Upload exports\yokohama-pictures-only.zip
+ * (Do NOT upload yokohama-tyre-upload.zip / price JSON for this — prices stay as they are.)
  */
 "use strict";
 
@@ -89,9 +90,15 @@ function patternsFromExport(file) {
 
   const scrapedOn = new Date().toISOString().slice(0, 10);
   const payload = buildUploadPayload([], scrapedOn, pictures, { picturesOnly: true });
-  const outFile = path.join(outDir, "yokohama-tyre-price-data.json");
+  // Separate files from price scrape output — never overwrite yokohama-tyre-price-data.json.
+  const outFile = path.join(outDir, "yokohama-pictures-only.json");
   fs.writeFileSync(outFile, JSON.stringify(payload, null, 2));
-  const zipPath = await writeUploadZip({ outDir, payload, pictures });
+  const zipPath = await writeUploadZip({
+    outDir,
+    payload,
+    pictures,
+    zipName: "yokohama-pictures-only.zip",
+  });
 
   console.log(`Photos saved: ${pictures.length} pattern(s)`);
   if (pictures.length) {
@@ -100,8 +107,9 @@ function patternsFromExport(file) {
   console.log(`Wrote ${outFile}`);
   console.log(`Wrote ${zipPath}`);
   console.log(
-    `Done in ${Math.round((Date.now() - started) / 1000)}s — Admin → Tyre prices → Upload exports\\yokohama-tyre-upload.zip`
+    `Done in ${Math.round((Date.now() - started) / 1000)}s — Admin → Tyre prices → Upload exports\\yokohama-pictures-only.zip`
   );
+  console.log("Tip: that zip is pictures only. Do not upload a price JSON unless you mean to change costs.");
   if (!pictures.length) process.exitCode = 1;
 })().catch((err) => {
   console.error(err);

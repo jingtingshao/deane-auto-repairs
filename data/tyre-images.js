@@ -131,6 +131,10 @@ function createStore({ indexFile, dir, readJsonArray, writeJsonArray, sharp }) {
     } catch {
       throw Object.assign(new Error("That file is not a picture we can read."), { status: 400 });
     }
+    // Yokohama brand-bar logos compress to ~2KB; refuse so they cannot replace a real tread shot.
+    if (out.length < 4_000) {
+      throw Object.assign(new Error("That picture looks like a logo, not a tyre photo."), { status: 400 });
+    }
     const file = fileName(key);
     fs.writeFileSync(path.join(dir, file), out);
     return saveEntry({
@@ -153,6 +157,46 @@ function createStore({ indexFile, dir, readJsonArray, writeJsonArray, sharp }) {
     removeFile(hit.file);
     write(rows.filter((e) => e.key !== key));
     return true;
+  }
+
+  /**
+   * Remove tiny logo-bar images (common for Yokohama dealer thumbs).
+   * Keeps real tread photos. Used after a pictures-only upload.
+   */
+  function clearTinyLogos({ brand = "", maxBytes = 4_000 } = {}) {
+    const brandWant = String(brand || "").trim().toLowerCase();
+    const rows = read();
+    let removed = 0;
+    const keep = [];
+    for (const e of rows) {
+      if (brandWant && String(e.brand || "").toLowerCase() !== brandWant) {
+        keep.push(e);
+        continue;
+      }
+      if (!e.file) {
+        keep.push(e);
+        continue;
+      }
+      const abs = filePath(e.file);
+      if (!abs || !fs.existsSync(abs)) {
+        removed += 1;
+        continue;
+      }
+      let size = 0;
+      try {
+        size = fs.statSync(abs).size;
+      } catch {
+        size = 0;
+      }
+      if (size < maxBytes) {
+        removeFile(e.file);
+        removed += 1;
+        continue;
+      }
+      keep.push(e);
+    }
+    if (removed) write(keep);
+    return removed;
   }
 
   /**
@@ -253,7 +297,7 @@ function createStore({ indexFile, dir, readJsonArray, writeJsonArray, sharp }) {
     };
   }
 
-  return { filePath, saveManual, clear, downloadMissing, list, attach };
+  return { filePath, saveManual, clear, clearTinyLogos, downloadMissing, list, attach };
 }
 
 module.exports = { PUBLIC_PREFIX, modelKey, websiteModels, supplierImageUrls, createStore };

@@ -328,12 +328,21 @@
         : "";
       const picErr = res.pictureErrors?.length ? ` Picture issues: ${res.pictureErrors.join("; ")}.` : "";
       if (res.picturesOnly) {
+        const logoText = res.logosCleared
+          ? ` Cleared ${res.logosCleared} tiny logo placeholder${res.logosCleared === 1 ? "" : "s"}.`
+          : "";
         showStatus(
-          `Pictures only — prices unchanged.${picText}${picErr} Website shows new Yokohama photos straight away (refresh the tyre search page).`
+          `Pictures only — ${res.rowCount?.toLocaleString?.("en-NZ") || "all"} price rows kept unchanged.${picText}${logoText}${picErr} Soft-refresh the tyre search page to see new photos.`
         );
         loadImages();
       } else {
-        showStatus(`Loaded ${res.rowCount.toLocaleString("en-NZ")} tyres.${mergeText}${picText}${picErr}${changeText}${emailText} Check a few sizes, then publish to update the website.`);
+        const thinWarn =
+          Number(res.rowCount) > 0 && Number(res.rowCount) < 1000
+            ? ` WARNING: only ${res.rowCount} tyres loaded — do NOT publish yet. Press Refresh prices now, or re-upload a full merge zip.`
+            : "";
+        showStatus(
+          `Loaded ${res.rowCount.toLocaleString("en-NZ")} tyres.${mergeText}${picText}${picErr}${changeText}${emailText}${thinWarn} Check a few sizes, then publish to update the website.`
+        );
       }
       await loadMeta();
       runSearch();
