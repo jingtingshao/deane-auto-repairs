@@ -15,6 +15,57 @@ const YOKOHAMA = "https://dealers.yokohama.co.nz";
 const SEARCH_URL = `${YOKOHAMA}/WebOrder/Product/Search`;
 const DEFAULT_TYREWISE = 6.65;
 
+/** Junk / mis-parsed pattern tokens — never worth a photo pass. */
+const SKIP_PHOTO_PATTERNS = new Set(
+  ["a", "c", "xl", "lt", "advan", "alliance", "yokohama", "r", "zr"].map((s) => s.toLowerCase())
+);
+
+let _publicPatternImages = null;
+
+/** Load bundled Yokohama EU (etc.) pattern → product photo URLs. */
+function loadPublicPatternImages() {
+  if (_publicPatternImages) return _publicPatternImages;
+  try {
+    _publicPatternImages = require("./yokohama-pattern-images.json");
+  } catch {
+    _publicPatternImages = {};
+  }
+  return _publicPatternImages;
+}
+
+/** Normalize pattern for map lookup (ES32, X-CV, XCV, …). */
+function patternLookupKeys(pattern) {
+  const raw = String(pattern || "").trim();
+  if (!raw) return [];
+  const upper = raw.toUpperCase().replace(/\s+/g, "");
+  const bare = upper.replace(/[^A-Z0-9]/g, "");
+  const keys = [upper, bare];
+  if (upper.includes("-")) keys.push(upper.replace(/-/g, ""));
+  return [...new Set(keys.filter(Boolean))];
+}
+
+/** True if this pattern string looks like a real tread code (not size/junk). */
+function isPlausiblePhotoPattern(pattern) {
+  const p = String(pattern || "").trim();
+  if (!p || p.length < 2 || p.length > 24) return false;
+  if (SKIP_PHOTO_PATTERNS.has(p.toLowerCase())) return false;
+  if (/[/\s]/.test(p)) return false; // sizes like 235/45ZR18 or "/85V"
+  if (/^\d/.test(p) && !/[A-Za-z]/.test(p)) return false;
+  // Prefer codes with both letters and digits (ES32, G015, V105F, X-CV, AE51).
+  if (/[A-Za-z]/.test(p) && /\d/.test(p)) return true;
+  return /^[A-Za-z]{1,3}-[A-Za-z0-9]+$/i.test(p);
+}
+
+/** Public CDN tread photo for a pattern, or null. */
+function lookupPublicPatternImage(pattern) {
+  const map = loadPublicPatternImages();
+  for (const key of patternLookupKeys(pattern)) {
+    const url = map[key] || map[key.replace(/-/g, "")];
+    if (url && /^https?:\/\//i.test(url)) return url;
+  }
+  return null;
+}
+
 /** Sizes to search when no CLI sizes are given. */
 const DEFAULT_SIZES = [
   "175/65R14", "185/60R15", "185/65R15", "195/50R15", "195/55R15", "195/60R15", "195/65R15",
@@ -1014,10 +1065,131 @@ function pictureFileName(brand, pattern) {
 }
 
 /**
- * Save tread photos under outDir/yokohama-images/.
- * Accepts already-converted priced rows (preferred) or raw portal rows.
+ * Download an image with Node fetch (works for public EU CDN without Playwright).
  */
-async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, log = () => {} }) {
+async function fetchUrlBuffer(url, log = () => {}, label = "") {
+  if (!url) return null;
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(45_000),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+      },
+    });
+    if (!res.ok) {
+      log(`  photo URL HTTP ${res.status()} ${label || url}`);
+      return null;
+    }
+    return Buffer.from(await res.arrayBuffer());
+  } catch (err) {
+    log(`  photo URL fail ${label || url}: ${err.message}`);
+    return null;
+  }
+}
+
+/** Playwright request fallback (dealer-host cookies sometimes needed). */
+async function fetchImageBuffer(page, url, log, label) {
+  if (!url) return null;
+  // Public CDNs: prefer Node fetch (Playwright request is flaky off-dealer hosts).
+  if (!/dealers\.yokohama\.co\.nz/i.test(url)) {
+    const viaFetch = await fetchUrlBuffer(url, log, label);
+    if (viaFetch) return viaFetch;
+  }
+  if (!page?.context?.().request) return null;
+  try {
+    const res = await page.context().request.get(url, { timeout: 30_000 });
+    if (!res.ok()) {
+      log(`  photo URL HTTP ${res.status()} ${label || url}`);
+      return null;
+    }
+    return Buffer.from(await res.body());
+  } catch (err) {
+    log(`  photo URL fail ${label || url}: ${err.message}`);
+    return null;
+  }
+}
+
+/** Convert a raw product photo buffer → 360² webp (trim studio pad first). */
+async function convertTreadPhotoBuffer(buffer, sharp) {
+  if (!Buffer.isBuffer(buffer) || !sharp) return null;
+  if (!(await isLikelyProductPhoto(buffer, sharp))) return null;
+  let pipeline = sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 }).rotate();
+  try {
+    pipeline = sharp(await pipeline.trim({ threshold: 16 }).toBuffer(), {
+      failOn: "none",
+      limitInputPixels: 40_000_000,
+    });
+  } catch {
+    pipeline = sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 }).rotate();
+  }
+  const converted = await pipeline
+    .resize({ width: 360, height: 360, fit: "contain", background: "#ffffff" })
+    .flatten({ background: "#ffffff" })
+    .webp({ quality: 80 })
+    .toBuffer();
+  if (converted.length < 3_500) return null;
+  return converted;
+}
+
+/**
+ * No-login path: save public EU tread photos for the given patterns.
+ * Used by scripts/build-yokohama-public-photos.js and as scrape fast-path helper.
+ */
+async function buildPublicPatternPictures({ patterns, outDir, brand = "Yokohama", log = () => {} }) {
+  const fs = require("fs");
+  let sharp;
+  try {
+    sharp = require("sharp");
+  } catch {
+    log("  sharp not installed — npm install sharp");
+    return [];
+  }
+  const { nicePattern } = require("./tyre-prices");
+  const imgDir = path.join(outDir, "yokohama-images");
+  fs.mkdirSync(imgDir, { recursive: true });
+
+  const pictures = [];
+  const seen = new Set();
+  const list = [...(patterns || [])]
+    .map((p) => nicePattern(p))
+    .filter((p) => p && isPlausiblePhotoPattern(p));
+
+  log(`Public EU photos: ${list.length} pattern(s) to try`);
+  for (const pattern of list) {
+    const key = `${brand}|${pattern}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const url = lookupPublicPatternImage(pattern);
+    if (!url) {
+      log(`  no public map for ${pattern}`);
+      continue;
+    }
+    const buf = await fetchUrlBuffer(url, log, `public:${pattern}`);
+    if (!buf) continue;
+    let out;
+    try {
+      out = await convertTreadPhotoBuffer(buf, sharp);
+    } catch (err) {
+      log(`  convert fail ${pattern}: ${err.message}`);
+      continue;
+    }
+    if (!out) {
+      log(`  skipped ${pattern} — public image rejected`);
+      continue;
+    }
+    const file = pictureFileName(brand, pattern);
+    fs.writeFileSync(path.join(imgDir, file), out);
+    pictures.push({ brand, pattern, file: `yokohama-images/${file}`, source: "public" });
+    log(`  saved ${pattern} (public, ${(out.length / 1024).toFixed(0)}KB)`);
+  }
+  log(`Public photos saved: ${pictures.length}`);
+  return pictures;
+}
+
+async function downloadLocalPictures({ page, rows, rawRows, imageBySku, networkImageUrls, outDir, log = () => {} }) {
   const fs = require("fs");
   let sharp;
   try {
@@ -1046,25 +1218,32 @@ async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, 
   const seen = new Set();
   for (const row of list) {
     const pattern = nicePattern(row.pattern);
-    if (!pattern) continue;
+    if (!pattern || !isPlausiblePhotoPattern(pattern)) continue;
     const key = `${row.brand}|${pattern}`.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
 
     const sku = String(row.sku || "").trim();
-    let url =
+    const publicUrl = lookupPublicPatternImage(pattern);
+    const dealerUrl =
       normalizeImageUrl(row.image) ||
       (sku ? imageBySku.get(sku.toUpperCase()) || imageBySku.get(sku) : null) ||
       null;
 
-    const tryBuffers = [];
-    if (url) {
-      try {
-        const res = await page.context().request.get(url, { timeout: 30_000 });
-        if (res.ok()) tryBuffers.push(Buffer.from(await res.body()));
-      } catch (err) {
-        log(`  photo URL fail ${sku || pattern}: ${err.message}`);
+    // Prefer public EU tread Angle shots; dealer thumbs are often logos.
+    const tryUrls = [];
+    if (publicUrl) tryUrls.push({ url: publicUrl, label: `public:${pattern}` });
+    if (dealerUrl && dealerUrl !== publicUrl) tryUrls.push({ url: dealerUrl, label: sku || pattern });
+    for (const netUrl of networkImageUrls || []) {
+      if (netUrl && netUrl !== publicUrl && netUrl !== dealerUrl) {
+        tryUrls.push({ url: netUrl, label: `network:${pattern}` });
       }
+    }
+
+    const tryBuffers = [];
+    for (const item of tryUrls) {
+      const buf = await fetchImageBuffer(page, item.url, log, item.label);
+      if (buf) tryBuffers.push(buf);
     }
 
     if (sku) {
@@ -1077,18 +1256,14 @@ async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, 
     }
 
     let out = null;
-    for (const buffer of tryBuffers) {
-      if (!(await isLikelyProductPhoto(buffer, sharp))) continue;
+    let source = "";
+    for (let bi = 0; bi < tryBuffers.length; bi++) {
+      const buffer = tryBuffers[bi];
       try {
-        const converted = await sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 })
-          .rotate()
-          .resize({ width: 360, height: 360, fit: "contain", background: "#ffffff" })
-          .flatten({ background: "#ffffff" })
-          .webp({ quality: 80 })
-          .toBuffer();
-        if (!(await isLikelyProductPhoto(converted, sharp))) continue;
-        if (converted.length < 5_000) continue; // logo bars compress tiny
+        const converted = await convertTreadPhotoBuffer(buffer, sharp);
+        if (!converted) continue;
         out = converted;
+        source = publicUrl && bi === 0 ? "public" : "dealer";
         break;
       } catch (err) {
         log(`  photo convert fail ${pattern}: ${err.message}`);
@@ -1101,34 +1276,54 @@ async function downloadLocalPictures({ page, rows, rawRows, imageBySku, outDir, 
 
     const file = pictureFileName(row.brand, pattern);
     fs.writeFileSync(path.join(imgDir, file), out);
-    pictures.push({ brand: row.brand, pattern, file: `yokohama-images/${file}` });
+    pictures.push({ brand: row.brand, pattern, file: `yokohama-images/${file}`, source });
+    log(`  saved ${pattern} (${source || "ok"}, ${(out.length / 1024).toFixed(0)}KB)`);
   }
 
   if (pictures.length) log(`  saved ${pictures.length} local photo(s) under yokohama-images/`);
   return pictures;
 }
 
-/** Second pass: one search per tread pattern after prices are done. */
-async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log = () => {} }) {
+/** Second pass: public EU photos first, then dealer expand / network harvest. */
+async function capturePatternPhotos({ page, pricedRows, imageBySku, networkImageUrls, outDir, log = () => {} }) {
   const { nicePattern } = require("./tyre-prices");
   const targets = new Map();
   for (const row of pricedRows || []) {
     const pattern = nicePattern(row.pattern);
-    if (!pattern) continue;
+    if (!pattern || !isPlausiblePhotoPattern(pattern)) continue;
     const key = pattern.toLowerCase();
     if (!targets.has(key)) targets.set(key, { ...row, pattern });
   }
 
-  // Expand rows / picture view — DESCRIPTION thumbs are real tread shots (API often serves logos).
   const byKey = new Map();
-  log(`Photo pass: ${targets.size} pattern(s) (expand rows; reject logos)`);
+  const publicHits = [...targets.values()].filter((r) => lookupPublicPatternImage(r.pattern)).length;
+  log(
+    `Photo pass: ${targets.size} pattern(s) (${publicHits} public EU map; dealer expand for the rest; reject logos)`
+  );
 
   let i = 0;
   for (const row of targets.values()) {
     i += 1;
     const key = `${row.brand}|${row.pattern}`.toLowerCase();
-    log(`Photo ${i}/${targets.size}: ${row.pattern} (${row.size} ${row.sku || ""})`);
+    const publicUrl = lookupPublicPatternImage(row.pattern);
+    log(
+      `Photo ${i}/${targets.size}: ${row.pattern} (${row.size} ${row.sku || ""})${publicUrl ? " [public]" : ""}`
+    );
+
     try {
+      // Fast path: official Yokohama EU Angle / product PNG via Node fetch (no dealer UI).
+      if (publicUrl) {
+        const batch = await buildPublicPatternPictures({
+          patterns: [row.pattern],
+          outDir,
+          brand: row.brand || "Yokohama",
+          log,
+        });
+        for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
+        if (byKey.has(key)) continue;
+        log(`  public map rejected for ${row.pattern} — trying dealer`);
+      }
+
       await searchSize(page, row.size, log);
       await preferPictureView(page, log);
       const visible = await harvestVisibleProductImages(page);
@@ -1136,6 +1331,7 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log 
         const clean = normalizeImageUrl(url);
         if (clean) imageBySku.set(String(sku).toUpperCase(), clean);
       }
+      const netSlice = [...(networkImageUrls || [])].slice(-12);
       const withUrl = {
         ...row,
         image:
@@ -1147,6 +1343,7 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log 
         page,
         rows: [withUrl],
         imageBySku,
+        networkImageUrls: netSlice,
         outDir,
         log,
       });
@@ -1160,17 +1357,26 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, outDir, log 
 }
 
 /** Zip JSON (+ optional yokohama-images) for Admin upload. */
-async function writeUploadZip({ outDir, payload, pictures = [] }) {
+async function writeUploadZip({ outDir, payload, pictures = [], zipName = "" } = {}) {
   const fs = require("fs");
   const archiver = require("archiver");
-  const zipPath = path.join(outDir, "yokohama-tyre-upload.zip");
+  const picturesOnly = Boolean(payload?.picturesOnly);
+  const name =
+    zipName ||
+    (picturesOnly ? "yokohama-pictures-only.zip" : "yokohama-tyre-upload.zip");
+  const jsonName = picturesOnly ? "yokohama-pictures-only.json" : "yokohama-tyre-price-data.json";
+  const zipPath = path.join(outDir, name);
   await new Promise((resolve, reject) => {
     const out = fs.createWriteStream(zipPath);
     const archive = archiver("zip", { zlib: { level: 9 } });
     out.on("close", resolve);
     archive.on("error", reject);
     archive.pipe(out);
-    archive.append(JSON.stringify(payload, null, 2), { name: "yokohama-tyre-price-data.json" });
+    archive.append(JSON.stringify(payload, null, 2), { name: jsonName });
+    // Keep legacy JSON name too so older Admin parsers still find pictures-only zips.
+    if (picturesOnly) {
+      archive.append(JSON.stringify(payload, null, 2), { name: "yokohama-tyre-price-data.json" });
+    }
     for (const pic of pictures) {
       const abs = path.join(outDir, pic.file);
       if (fs.existsSync(abs)) archive.file(abs, { name: pic.file.replace(/\\/g, "/") });
@@ -1208,6 +1414,8 @@ async function scrapeYokohama({
   const page = await context.newPage();
   const apiSamples = [];
   const imageBySku = new Map();
+  const networkImageUrls = [];
+  const seenNetImages = new Set();
   const snap = async (name) => {
     if (!screenshotDir) return;
     try {
@@ -1225,7 +1433,19 @@ async function scrapeYokohama({
       const url = res.url();
       if (!/dealers\.yokohama\.co\.nz/i.test(url)) return;
       const ct = String(res.headers()["content-type"] || "");
-      if (/^image\//i.test(ct)) return;
+      // Collect product image responses (logos still filtered later by isLikelyProductPhoto).
+      if (/^image\//i.test(ct)) {
+        const clean = normalizeImageUrl(url);
+        if (clean && !seenNetImages.has(clean) && !/icon|sprite|logo|banner|favicon|1x1/i.test(clean)) {
+          const len = Number(res.headers()["content-length"] || 0);
+          if (!len || len >= 2_000) {
+            seenNetImages.add(clean);
+            networkImageUrls.push(clean);
+            if (networkImageUrls.length > 80) networkImageUrls.shift();
+          }
+        }
+        return;
+      }
       if (!/json|javascript|text/i.test(ct) && !/product|search|tyre|item|catalog|cost|price/i.test(url)) return;
       const body = await res.text();
       if (!body || body.length > 2_000_000) return;
@@ -1307,6 +1527,7 @@ async function scrapeYokohama({
         page,
         pricedRows: rowsSoFar,
         imageBySku,
+        networkImageUrls,
         outDir: screenshotDir,
         log,
       });
@@ -1316,7 +1537,12 @@ async function scrapeYokohama({
         fs.writeFileSync(
           path.join(screenshotDir, "yokohama-image-debug.json"),
           JSON.stringify(
-            { imageBySku: Object.fromEntries(imageBySku), pictures },
+            {
+              imageBySku: Object.fromEntries(imageBySku),
+              networkImageUrls,
+              publicMapSize: Object.keys(loadPublicPatternImages()).length,
+              pictures,
+            },
             null,
             2
           )
@@ -1380,7 +1606,13 @@ module.exports = {
   convertYokohamaRow,
   normalizeImageUrl,
   isLikelyProductPhoto,
+  isPlausiblePhotoPattern,
+  lookupPublicPatternImage,
+  loadPublicPatternImages,
   harvestImagesFromJson,
+  fetchUrlBuffer,
+  convertTreadPhotoBuffer,
+  buildPublicPatternPictures,
   downloadLocalPictures,
   writeUploadZip,
   scrapeYokohama,

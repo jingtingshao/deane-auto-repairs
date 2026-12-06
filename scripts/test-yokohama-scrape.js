@@ -11,6 +11,10 @@ const {
   harvestImagesFromJson,
   normalizeImageUrl,
   isLikelyProductPhoto,
+  isPlausiblePhotoPattern,
+  lookupPublicPatternImage,
+  loadPublicPatternImages,
+  buildPublicPatternPictures,
 } = require("../data/yokohama-scrape");
 
 {
@@ -120,6 +124,24 @@ const {
 }
 
 {
+  assert.strictEqual(isPlausiblePhotoPattern("ES32"), true);
+  assert.strictEqual(isPlausiblePhotoPattern("X-CV"), true);
+  assert.strictEqual(isPlausiblePhotoPattern("V105F"), true);
+  assert.strictEqual(isPlausiblePhotoPattern("Advan"), false);
+  assert.strictEqual(isPlausiblePhotoPattern("XL"), false);
+  assert.strictEqual(isPlausiblePhotoPattern("235/45ZR18"), false);
+  assert.strictEqual(isPlausiblePhotoPattern("/85V"), false);
+  const publicMap = loadPublicPatternImages();
+  assert.ok(Object.keys(publicMap).length >= 40, "bundled public pattern map");
+  const es32 = lookupPublicPatternImage("ES32");
+  assert.ok(/^https:\/\/www\.yokohama\.eu\//i.test(es32), `ES32 public URL, got ${es32}`);
+  assert.ok(/ES32/i.test(es32));
+  assert.strictEqual(lookupPublicPatternImage("V105F"), lookupPublicPatternImage("V105"));
+  assert.strictEqual(lookupPublicPatternImage("X-CV"), lookupPublicPatternImage("G057"));
+  assert.strictEqual(lookupPublicPatternImage("NOPE999"), null);
+}
+
+{
   const kept = filterRowsForSize(
     [
       { sku: "A", size: "205/55R16", cost: "$1" },
@@ -198,9 +220,22 @@ const {
 
   // Live uploaded Yokohama "photo" was the brand bar (~2KB webp).
   const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
   if (fs.existsSync("/tmp/yoko-imgs/es32.webp")) {
     assert.strictEqual(await isLikelyProductPhoto(fs.readFileSync("/tmp/yoko-imgs/es32.webp"), sharp), false);
   }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yoko-pub-"));
+  const pics = await buildPublicPatternPictures({
+    patterns: ["ES32", "NOPE999"],
+    outDir: tmp,
+    log: () => {},
+  });
+  assert.strictEqual(pics.length, 1);
+  assert.strictEqual(pics[0].pattern, "ES32");
+  assert.ok(fs.existsSync(path.join(tmp, pics[0].file)));
+  fs.rmSync(tmp, { recursive: true, force: true });
 
   console.log("test-yokohama-scrape: ok");
 })().catch((err) => {

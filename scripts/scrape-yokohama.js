@@ -16,8 +16,11 @@
  *   node scripts/scrape-yokohama.js --photos
  *   node scripts/scrape-yokohama.js --photos --headed 205/55R16
  *
- * Then Admin → Tyre prices → Upload exports\yokohama-tyre-upload.zip
- * (--photos zip only adds tread pictures; Publish not required for images).
+ * Faster (no login): public EU tread photos only:
+ *   node scripts/build-yokohama-public-photos.js
+ *   → upload exports\yokohama-pictures-only.zip (prices untouched)
+ *
+ * Prices zip: exports\yokohama-tyre-upload.zip (merge Yokohama costs only).
  */
 "use strict";
 
@@ -50,7 +53,7 @@ if (!username || !password) {
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
     capturePhotos
-      ? "Yokohama scrape photos-v3 — expand rows for tread thumbs (rejects logos)"
+      ? "Yokohama scrape photos-v4 — public EU tread photos first, then dealer (rejects logos)"
       : "Yokohama scrape clean-v3 — prices only"
   );
 
@@ -103,14 +106,14 @@ if (!username || !password) {
   if (capturePhotos) {
     console.log(
       zipFile
-        ? "Next: Admin → Tyre prices → Upload exports\\yokohama-tyre-upload.zip (pictures only — prices stay as they are)"
+        ? "Next: Admin → Tyre prices → Upload exports\\yokohama-pictures-only.zip (pictures only — prices stay as they are)"
         : "Next: check exports\\yokohama-images\\ then re-run if empty"
     );
   } else {
     console.log(
       zipFile
-        ? "Next: Admin → Tyre prices → Upload exports\\yokohama-tyre-upload.zip → Publish"
-        : "Next: Admin → Tyre prices → Upload exports\\yokohama-tyre-price-data.json → Publish"
+        ? "Next: Admin → Tyre prices → Upload exports\\yokohama-tyre-upload.zip → check row count → Publish"
+        : "Next: Admin → Tyre prices → Upload exports\\yokohama-tyre-price-data.json → check row count → Publish"
     );
   }
 })().catch((err) => {
