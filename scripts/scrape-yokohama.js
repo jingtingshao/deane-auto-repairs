@@ -50,7 +50,7 @@ if (!username || !password) {
   fs.mkdirSync(outDir, { recursive: true });
   console.log(
     capturePhotos
-      ? "Yokohama scrape photos-v3 — expand rows for tread thumbs (rejects logos)"
+      ? "Yokohama scrape photos-v4 — public EU tread photos first, then dealer (rejects logos)"
       : "Yokohama scrape clean-v3 — prices only"
   );
 

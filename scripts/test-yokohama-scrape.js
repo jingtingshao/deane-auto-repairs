@@ -11,6 +11,9 @@ const {
   harvestImagesFromJson,
   normalizeImageUrl,
   isLikelyProductPhoto,
+  isPlausiblePhotoPattern,
+  lookupPublicPatternImage,
+  loadPublicPatternImages,
 } = require("../data/yokohama-scrape");
 
 {
@@ -117,6 +120,24 @@ const {
   assert.strictEqual(map.get("2055516ES"), "https://dealers.yokohama.co.nz/content/es32.png");
   assert.strictEqual(normalizeImageUrl("/images/logo-yokohama.png"), null);
   assert.strictEqual(normalizeImageUrl("https://dealers.yokohama.co.nz/media/brand/banner.jpg"), null);
+}
+
+{
+  assert.strictEqual(isPlausiblePhotoPattern("ES32"), true);
+  assert.strictEqual(isPlausiblePhotoPattern("X-CV"), true);
+  assert.strictEqual(isPlausiblePhotoPattern("V105F"), true);
+  assert.strictEqual(isPlausiblePhotoPattern("Advan"), false);
+  assert.strictEqual(isPlausiblePhotoPattern("XL"), false);
+  assert.strictEqual(isPlausiblePhotoPattern("235/45ZR18"), false);
+  assert.strictEqual(isPlausiblePhotoPattern("/85V"), false);
+  const publicMap = loadPublicPatternImages();
+  assert.ok(Object.keys(publicMap).length >= 40, "bundled public pattern map");
+  const es32 = lookupPublicPatternImage("ES32");
+  assert.ok(/^https:\/\/www\.yokohama\.eu\//i.test(es32), `ES32 public URL, got ${es32}`);
+  assert.ok(/ES32/i.test(es32));
+  assert.strictEqual(lookupPublicPatternImage("V105F"), lookupPublicPatternImage("V105"));
+  assert.strictEqual(lookupPublicPatternImage("X-CV"), lookupPublicPatternImage("G057"));
+  assert.strictEqual(lookupPublicPatternImage("NOPE999"), null);
 }
 
 {
