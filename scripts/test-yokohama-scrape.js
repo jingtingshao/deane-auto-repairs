@@ -14,6 +14,7 @@ const {
   isPlausiblePhotoPattern,
   lookupPublicPatternImage,
   loadPublicPatternImages,
+  buildPublicPatternPictures,
 } = require("../data/yokohama-scrape");
 
 {
@@ -219,9 +220,22 @@ const {
 
   // Live uploaded Yokohama "photo" was the brand bar (~2KB webp).
   const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
   if (fs.existsSync("/tmp/yoko-imgs/es32.webp")) {
     assert.strictEqual(await isLikelyProductPhoto(fs.readFileSync("/tmp/yoko-imgs/es32.webp"), sharp), false);
   }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yoko-pub-"));
+  const pics = await buildPublicPatternPictures({
+    patterns: ["ES32", "NOPE999"],
+    outDir: tmp,
+    log: () => {},
+  });
+  assert.strictEqual(pics.length, 1);
+  assert.strictEqual(pics[0].pattern, "ES32");
+  assert.ok(fs.existsSync(path.join(tmp, pics[0].file)));
+  fs.rmSync(tmp, { recursive: true, force: true });
 
   console.log("test-yokohama-scrape: ok");
 })().catch((err) => {

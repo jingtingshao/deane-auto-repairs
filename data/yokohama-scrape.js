@@ -1065,11 +1065,40 @@ function pictureFileName(brand, pattern) {
 }
 
 /**
- * Save tread photos under outDir/yokohama-images/.
- * Accepts already-converted priced rows (preferred) or raw portal rows.
+ * Download an image with Node fetch (works for public EU CDN without Playwright).
  */
+async function fetchUrlBuffer(url, log = () => {}, label = "") {
+  if (!url) return null;
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(45_000),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+      },
+    });
+    if (!res.ok) {
+      log(`  photo URL HTTP ${res.status()} ${label || url}`);
+      return null;
+    }
+    return Buffer.from(await res.arrayBuffer());
+  } catch (err) {
+    log(`  photo URL fail ${label || url}: ${err.message}`);
+    return null;
+  }
+}
+
+/** Playwright request fallback (dealer-host cookies sometimes needed). */
 async function fetchImageBuffer(page, url, log, label) {
   if (!url) return null;
+  // Public CDNs: prefer Node fetch (Playwright request is flaky off-dealer hosts).
+  if (!/dealers\.yokohama\.co\.nz/i.test(url)) {
+    const viaFetch = await fetchUrlBuffer(url, log, label);
+    if (viaFetch) return viaFetch;
+  }
+  if (!page?.context?.().request) return null;
   try {
     const res = await page.context().request.get(url, { timeout: 30_000 });
     if (!res.ok()) {
@@ -1081,6 +1110,83 @@ async function fetchImageBuffer(page, url, log, label) {
     log(`  photo URL fail ${label || url}: ${err.message}`);
     return null;
   }
+}
+
+/** Convert a raw product photo buffer → 360² webp (trim studio pad first). */
+async function convertTreadPhotoBuffer(buffer, sharp) {
+  if (!Buffer.isBuffer(buffer) || !sharp) return null;
+  if (!(await isLikelyProductPhoto(buffer, sharp))) return null;
+  let pipeline = sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 }).rotate();
+  try {
+    pipeline = sharp(await pipeline.trim({ threshold: 16 }).toBuffer(), {
+      failOn: "none",
+      limitInputPixels: 40_000_000,
+    });
+  } catch {
+    pipeline = sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 }).rotate();
+  }
+  const converted = await pipeline
+    .resize({ width: 360, height: 360, fit: "contain", background: "#ffffff" })
+    .flatten({ background: "#ffffff" })
+    .webp({ quality: 80 })
+    .toBuffer();
+  if (converted.length < 3_500) return null;
+  return converted;
+}
+
+/**
+ * No-login path: save public EU tread photos for the given patterns.
+ * Used by scripts/build-yokohama-public-photos.js and as scrape fast-path helper.
+ */
+async function buildPublicPatternPictures({ patterns, outDir, brand = "Yokohama", log = () => {} }) {
+  const fs = require("fs");
+  let sharp;
+  try {
+    sharp = require("sharp");
+  } catch {
+    log("  sharp not installed — npm install sharp");
+    return [];
+  }
+  const { nicePattern } = require("./tyre-prices");
+  const imgDir = path.join(outDir, "yokohama-images");
+  fs.mkdirSync(imgDir, { recursive: true });
+
+  const pictures = [];
+  const seen = new Set();
+  const list = [...(patterns || [])]
+    .map((p) => nicePattern(p))
+    .filter((p) => p && isPlausiblePhotoPattern(p));
+
+  log(`Public EU photos: ${list.length} pattern(s) to try`);
+  for (const pattern of list) {
+    const key = `${brand}|${pattern}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const url = lookupPublicPatternImage(pattern);
+    if (!url) {
+      log(`  no public map for ${pattern}`);
+      continue;
+    }
+    const buf = await fetchUrlBuffer(url, log, `public:${pattern}`);
+    if (!buf) continue;
+    let out;
+    try {
+      out = await convertTreadPhotoBuffer(buf, sharp);
+    } catch (err) {
+      log(`  convert fail ${pattern}: ${err.message}`);
+      continue;
+    }
+    if (!out) {
+      log(`  skipped ${pattern} — public image rejected`);
+      continue;
+    }
+    const file = pictureFileName(brand, pattern);
+    fs.writeFileSync(path.join(imgDir, file), out);
+    pictures.push({ brand, pattern, file: `yokohama-images/${file}`, source: "public" });
+    log(`  saved ${pattern} (public, ${(out.length / 1024).toFixed(0)}KB)`);
+  }
+  log(`Public photos saved: ${pictures.length}`);
+  return pictures;
 }
 
 async function downloadLocalPictures({ page, rows, rawRows, imageBySku, networkImageUrls, outDir, log = () => {} }) {
@@ -1153,25 +1259,9 @@ async function downloadLocalPictures({ page, rows, rawRows, imageBySku, networkI
     let source = "";
     for (let bi = 0; bi < tryBuffers.length; bi++) {
       const buffer = tryBuffers[bi];
-      if (!(await isLikelyProductPhoto(buffer, sharp))) continue;
       try {
-        // Trim studio whitespace first so Angle shots keep mid-tones after 360² pad.
-        // (Re-checking isLikelyProductPhoto on white-padded webp falsely rejects real treads.)
-        let pipeline = sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 }).rotate();
-        try {
-          pipeline = sharp(await pipeline.trim({ threshold: 16 }).toBuffer(), {
-            failOn: "none",
-            limitInputPixels: 40_000_000,
-          });
-        } catch {
-          pipeline = sharp(buffer, { failOn: "none", limitInputPixels: 40_000_000 }).rotate();
-        }
-        const converted = await pipeline
-          .resize({ width: 360, height: 360, fit: "contain", background: "#ffffff" })
-          .flatten({ background: "#ffffff" })
-          .webp({ quality: 80 })
-          .toBuffer();
-        if (converted.length < 3_500) continue; // logo bars compress tiny
+        const converted = await convertTreadPhotoBuffer(buffer, sharp);
+        if (!converted) continue;
         out = converted;
         source = publicUrl && bi === 0 ? "public" : "dealer";
         break;
@@ -1221,14 +1311,12 @@ async function capturePatternPhotos({ page, pricedRows, imageBySku, networkImage
     );
 
     try {
-      // Fast path: official Yokohama EU Angle / product PNG — no dealer UI needed.
+      // Fast path: official Yokohama EU Angle / product PNG via Node fetch (no dealer UI).
       if (publicUrl) {
-        const batch = await downloadLocalPictures({
-          page,
-          rows: [{ ...row, image: publicUrl }],
-          imageBySku,
-          networkImageUrls: [],
+        const batch = await buildPublicPatternPictures({
+          patterns: [row.pattern],
           outDir,
+          brand: row.brand || "Yokohama",
           log,
         });
         for (const p of batch) byKey.set(`${p.brand}|${p.pattern}`.toLowerCase(), p);
@@ -1513,6 +1601,9 @@ module.exports = {
   lookupPublicPatternImage,
   loadPublicPatternImages,
   harvestImagesFromJson,
+  fetchUrlBuffer,
+  convertTreadPhotoBuffer,
+  buildPublicPatternPictures,
   downloadLocalPictures,
   writeUploadZip,
   scrapeYokohama,

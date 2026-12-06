@@ -16,6 +16,9 @@
  *   node scripts/scrape-yokohama.js --photos
  *   node scripts/scrape-yokohama.js --photos --headed 205/55R16
  *
+ * Faster (no login): public EU tread photos only:
+ *   node scripts/build-yokohama-public-photos.js
+ *
  * Then Admin → Tyre prices → Upload exports\yokohama-tyre-upload.zip
  * (--photos zip only adds tread pictures; Publish not required for images).
  */
