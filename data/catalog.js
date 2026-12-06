@@ -3,7 +3,8 @@
  * Line unitPriceIncl fields are stored excl. GST.
  * GST on advertised packages uses IRD 3/23 of the inclusive amount so totals
  * match the website ($79, $99, $125, $199, $299, $278, $378).
- * Invoice WOF can run a temporary special without changing the website price.
+ * The homepage WOF card and opening popup show the $49 special until 31 December 2026.
+ * The WOF details page and other pages stay on the regular price.
  */
 
 const GST_RATE = 0.15;
@@ -12,7 +13,7 @@ const QUOTE_VALID_DAYS = 7;
 
 /** Regular website / after-special invoice price. */
 const WOF_REGULAR_INCL = 79;
-/** Current invoice special — same end as the website WOF SPECIAL popup. */
+/** Current special — same end as the homepage WOF card and opening popup. */
 const WOF_SPECIAL_INCL = 49;
 const WOF_SPECIAL_UNTIL = "2027-01-01T00:00:00+13:00";
 
@@ -20,7 +21,7 @@ function wofSpecialActive(now = Date.now()) {
   return now < new Date(WOF_SPECIAL_UNTIL).getTime();
 }
 
-/** Incl. GST WOF used on new invoices / quotes. Website stays on WOF_REGULAR_INCL. */
+/** Incl. GST WOF used on new invoices / quotes. Homepage shows this price during the special. */
 function invoiceWofIncl(now = Date.now()) {
   return wofSpecialActive(now) ? WOF_SPECIAL_INCL : WOF_REGULAR_INCL;
 }

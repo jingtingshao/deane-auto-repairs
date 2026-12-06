@@ -2,9 +2,23 @@
   const FORM_ENDPOINT = "/api/booking";
 
   const promo = document.querySelector("#wof-promo");
+  const wofExpires = new Date("2027-01-01T00:00:00+13:00");
+  const wofSpecialEnded = Date.now() >= wofExpires.getTime();
+  if (wofSpecialEnded) {
+    const wofCard = document.querySelector("#wof[data-wof-special]");
+    if (wofCard) {
+      wofCard.classList.remove("service-card-promo");
+      wofCard.removeAttribute("data-wof-special");
+      wofCard.querySelector("[data-wof-ribbon]")?.remove();
+      const from = wofCard.querySelector("[data-wof-from]");
+      if (from) from.textContent = "From";
+      const price = wofCard.querySelector("[data-wof-price]");
+      if (price) price.textContent = "$79";
+      wofCard.querySelector("[data-wof-was]")?.remove();
+    }
+  }
   if (promo) {
-    const expires = new Date("2027-01-01T00:00:00+13:00");
-    if (Date.now() >= expires.getTime()) {
+    if (wofSpecialEnded) {
       promo.remove();
       document.body.classList.remove("promo-open");
     } else {
