@@ -330,6 +330,7 @@ function quoteFilters() {
     { id: "awaiting", label: "Awaiting acceptance" },
     { id: "accepted", label: "Accepted" },
     { id: "draft", label: "Drafts" },
+    { id: "voided", label: "Voided" },
   ];
 }
 
@@ -343,6 +344,7 @@ function invoiceFilters() {
     { id: "service_month", label: `Services · ${monthLabel}` },
     { id: "wof_month", label: `WOFs · ${monthLabel}` },
     { id: "paid", label: "Paid" },
+    { id: "voided", label: "Voided" },
   ];
 }
 
@@ -390,6 +392,7 @@ function monthListActive() {
 function emptyInvoiceMessage() {
   if (listFilter === "service_month") return `No service invoices in ${billingMonthLabel()}.`;
   if (listFilter === "wof_month") return `No WOF invoices in ${billingMonthLabel()}.`;
+  if (listFilter === "voided") return "No voided invoices.";
   return "No matching invoices.";
 }
 
@@ -455,12 +458,14 @@ function renderPartyChip() {
 function matchesListFilter(d) {
   if (d.kind !== listKind) return false;
   if (listKind === "quote") {
+    if (listFilter === "voided") return d.status === "void";
     if (listFilter === "all") return d.status !== "void";
     if (listFilter === "awaiting") return d.status === "sent";
     if (listFilter === "accepted") return d.status === "accepted" || d.status === "invoiced";
     if (listFilter === "draft") return d.status === "draft";
   }
   if (listKind === "invoice") {
+    if (listFilter === "voided") return d.status === "void";
     if (d.status === "void") return false;
     if (listFilter === "all") return true;
     if (listFilter === "outstanding") {
@@ -991,7 +996,11 @@ function fillForm(doc) {
 
   const hint = document.getElementById("billing-edit-hint");
   if (hint) {
-    if (doc.kind === "quote" && (doc.status === "draft" || doc.status === "sent")) {
+    if (doc.status === "void") {
+      hint.hidden = false;
+      hint.textContent =
+        "This document is voided. Use Restore from void to bring it back, then fix the customer name if needed.";
+    } else if (doc.kind === "quote" && (doc.status === "draft" || doc.status === "sent")) {
       hint.hidden = false;
       if (doc.status === "sent" && doc.viewedAt) {
         hint.textContent = `Customer has opened this quote${
@@ -1976,6 +1985,7 @@ function updateActionButtons() {
   const emailBtn = document.getElementById("btn-billing-email");
   const reviseBtn = document.getElementById("btn-billing-revise");
   const voidBtn = document.getElementById("btn-billing-void");
+  const unvoidBtn = document.getElementById("btn-billing-unvoid");
   const deleteBtn = document.getElementById("btn-billing-delete");
   const addLineBtn = document.getElementById("btn-add-line");
 
@@ -2046,6 +2056,10 @@ function updateActionButtons() {
     doc.status === "void" ||
     doc.status === "invoiced" ||
     doc.status === "draft";
+  if (unvoidBtn) {
+    unvoidBtn.hidden =
+      Admin.isTechnician?.() || unsaved || doc.status !== "void";
+  }
   deleteBtn.hidden = doc.status !== "draft" && !unsaved;
   addLineBtn.hidden = !linesEditable;
   setDiscountFieldsEditable(linesEditable);
@@ -2306,6 +2320,28 @@ document.getElementById("btn-billing-void").addEventListener("click", async () =
     });
     fillForm(currentBill);
     Admin.showBillingStatus("Voided");
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("btn-billing-unvoid")?.addEventListener("click", async () => {
+  if (
+    !currentBill ||
+    !confirm(
+      "Restore this voided document?\n\nIt will return to the normal list so you can edit the name, payments, and email again."
+    )
+  ) {
+    return;
+  }
+  billAutosave.cancel();
+  try {
+    currentBill = await Admin.api(`/api/billing/${currentBill.id}/unvoid`, {
+      method: "POST",
+      body: "{}",
+    });
+    fillForm(currentBill);
+    Admin.showBillingStatus("Restored from void");
   } catch (err) {
     alert(err.message);
   }

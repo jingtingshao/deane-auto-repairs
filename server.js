@@ -9069,6 +9069,45 @@ app.post("/api/billing/:id/void", requireOwnerAdmin, (req, res) => {
   res.json(withBillingTotals(docs[index], true));
 });
 
+function statusBeforeVoid(doc) {
+  if (!doc) return "draft";
+  if (doc.kind === "quote") {
+    if (doc.status === "invoiced" || doc.invoiceId) return "invoiced";
+    if (doc.acceptedAt) return "accepted";
+    if (doc.sentAt || doc.lastEmailedAt) return "sent";
+    return "draft";
+  }
+  // Invoices: issued/sent/emailed/paid drafts become active "sent".
+  if (doc.sentAt || doc.issuedAt || doc.lastEmailedAt || invoiceIsFullyPaid({ ...doc, status: "sent" })) {
+    return "sent";
+  }
+  return "draft";
+}
+
+app.post("/api/billing/:id/unvoid", requireOwnerAdmin, (req, res) => {
+  const docs = readBilling();
+  const index = docs.findIndex((d) => d.id === req.params.id);
+  if (index < 0) return res.status(404).json({ error: "Not found" });
+  const doc = docs[index];
+  if (doc.status !== "void") {
+    return res.status(400).json({ error: "Only voided documents can be restored." });
+  }
+  const restored = statusBeforeVoid(doc);
+  docs[index].status = restored;
+  docs[index].voidedAt = "";
+  docs[index].updatedAt = nowIso();
+  ensureHistory(docs[index]);
+  appendHistory(docs[index], {
+    type: "unvoided",
+    summary: `Restored from void to ${restored}`,
+  });
+  if (docs[index].kind === "invoice" && restored === "sent") {
+    stampInvoiceIssueDate(docs[index]);
+  }
+  writeBilling(docs);
+  res.json(withBillingTotals(docs[index], true));
+});
+
 app.delete("/api/billing/:id", requireAdmin, requireCurrentBillingIfTech, (req, res) => {
   const docs = readBilling();
   const doc = docs.find((d) => d.id === req.params.id);
