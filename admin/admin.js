@@ -511,12 +511,41 @@ window.DeaneAdmin = {
     const plate = String(row?.registration || "").trim();
     return plate ? [{ id: "", registration: plate, vehicle: row?.vehicle || "" }] : [];
   },
+  customerById(directory, customerId) {
+    const id = String(customerId || "").trim();
+    if (!id) return null;
+    const rows = (directory || []).filter(
+      (row) => String(row?.customerId || row?.id || "") === id
+    );
+    if (!rows.length) return null;
+    const vehicles = [];
+    const seen = new Set();
+    for (const row of rows) {
+      for (const vehicle of this.customerVehicles(row)) {
+        const key =
+          String(vehicle.registration || "")
+            .toUpperCase()
+            .replace(/[\s-]/g, "") || String(vehicle.id || "");
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        vehicles.push({ ...vehicle });
+      }
+    }
+    return {
+      ...rows[0],
+      vehicles,
+      registrations: vehicles.map((v) => v.registration).filter(Boolean),
+      registration: vehicles.map((v) => v.registration).filter(Boolean).join(", "),
+    };
+  },
   matchCustomer(directory, doc) {
     const list = directory || [];
     if (!doc) return null;
+    const linked = (row) =>
+      row ? this.customerById(list, row.customerId || row.id) || row : null;
     const id = String(doc.customerId || "").trim();
     if (id) {
-      const byId = list.find((row) => row.customerId === id || row.id === id);
+      const byId = this.customerById(list, id);
       if (byId) return byId;
     }
     const plate = String(doc.registration || "")
@@ -531,7 +560,7 @@ window.DeaneAdmin = {
               .replace(/[\s-]/g, "") === plate
         )
       );
-      if (byPlate) return byPlate;
+      if (byPlate) return linked(byPlate);
     }
     const name = String(doc.customerName || "").trim().toLowerCase();
     const email = String(doc.customerEmail || "").trim().toLowerCase();
@@ -546,7 +575,7 @@ window.DeaneAdmin = {
           .toLowerCase();
         return rowEmail === email && rowName === name;
       });
-      if (byEmailName) return byEmailName;
+      if (byEmailName) return linked(byEmailName);
     }
     if (name) {
       const matches = list.filter((row) => {
@@ -557,7 +586,8 @@ window.DeaneAdmin = {
           .toLowerCase();
         return rowName === name;
       });
-      if (matches.length === 1) return matches[0];
+      const ids = new Set(matches.map((row) => String(row.customerId || row.id || "")));
+      if (ids.size === 1) return linked(matches[0]);
     }
     return null;
   },
@@ -589,7 +619,14 @@ window.DeaneAdmin = {
   },
   fillCustomerSelect(selectEl, directory, selectedId = "") {
     if (!selectEl) return;
-    const saved = (directory || []).filter((row) => row.customerId);
+    const seen = new Set();
+    const saved = [];
+    for (const row of directory || []) {
+      const id = String(row?.customerId || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      saved.push(this.customerById(directory, id) || row);
+    }
     const current = String(selectedId || "");
     const options = saved
       .slice()
@@ -600,10 +637,17 @@ window.DeaneAdmin = {
         const labelName =
           [row.firstName, row.lastName].filter(Boolean).join(" ") ||
           row.customerName;
+        const plates = this.customerVehicles(row)
+          .map((v) => String(v.registration || "").trim().toUpperCase())
+          .filter(Boolean);
+        const plateLabel =
+          plates.length <= 1 ? plates[0] || "" : `${plates[0]} +${plates.length - 1}`;
+        const seq = Number(row.customerSeq || row.dailySeq) || 0;
+        const label = [seq || "", labelName || "Customer", plateLabel]
+          .filter(Boolean)
+          .join(" · ");
         const sel = row.customerId === current ? " selected" : "";
-        return `<option value="${escapeAttr(row.customerId)}"${sel}>${escapeHtml(
-          labelName || "Customer"
-        )}</option>`;
+        return `<option value="${escapeAttr(row.customerId)}"${sel}>${escapeHtml(label)}</option>`;
       })
       .join("");
     selectEl.innerHTML = `<option value="">Select customer…</option>${options}`;
@@ -1046,7 +1090,7 @@ function normalizePlateSearch(value) {
 
 function selectedReportCustomer() {
   const id = reportCustomerSelect?.value || "";
-  return reportCustomerDirectory.find((row) => row.customerId === id) || null;
+  return window.DeaneAdmin.customerById(reportCustomerDirectory, id);
 }
 
 function selectedReportVehicle(row) {
@@ -1084,7 +1128,7 @@ function refreshReportPartySelects(doc = current) {
   window.DeaneAdmin.fillVehicleSelect(
     reportVehicleSelect,
     row,
-    doc?.vehicleId || doc?.registration || ""
+    doc?.registration || doc?.vehicleId || ""
   );
   syncReportPartyFields();
   if (!doc?.customerId && reportForm) {

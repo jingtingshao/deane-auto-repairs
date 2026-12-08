@@ -180,8 +180,20 @@ function rowPlateSortValue(row) {
 }
 
 function uniqueDisplaySeq(rows) {
+  // One number per customer. Extra cars are separate rows but must not consume a number.
   const saved = rows.filter((row) => row.customerId);
-  const ordered = [...saved].sort((a, b) => {
+  const byId = new Map();
+  for (const row of saved) {
+    const prev = byId.get(row.customerId);
+    if (!prev) {
+      byId.set(row.customerId, row);
+      continue;
+    }
+    const prevDate = String(prev.createdAt || "");
+    const nextDate = String(row.createdAt || "");
+    if (nextDate && (!prevDate || nextDate < prevDate)) byId.set(row.customerId, row);
+  }
+  const ordered = [...byId.values()].sort((a, b) => {
     const byDate = String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
     if (byDate) return byDate;
     return String(a.customerId).localeCompare(String(b.customerId));

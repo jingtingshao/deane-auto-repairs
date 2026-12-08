@@ -3886,6 +3886,7 @@ function listCustomers() {
   const map = new Map();
   const plateOwner = new Map();
   const seqById = new Map();
+  const firstKeyByCustomer = new Map();
 
   for (const c of readSavedCustomers()) {
     seqById.set(c.id, customerSeqOf(c));
@@ -3906,6 +3907,7 @@ function listCustomers() {
     for (const v of list) {
       const pk = plateKey(v.registration) || String(v.id || "none");
       const listKey = `id:${c.id}:rego:${pk}`;
+      if (!firstKeyByCustomer.has(c.id)) firstKeyByCustomer.set(c.id, listKey);
       if (plateKey(v.registration)) plateOwner.set(plateKey(v.registration), listKey);
       mergeCustomer(map, {
         listKey,
@@ -3937,10 +3939,32 @@ function listCustomers() {
   function mergeIncoming(incoming) {
     const pk = plateKey(incoming.registration);
     const owned = pk ? plateOwner.get(pk) : "";
+    if (owned) {
+      mergeCustomer(map, {
+        ...incoming,
+        listKey: owned,
+        customerId: customerIdFromListKey(owned),
+      });
+      return;
+    }
+    // A saved customer keeps only their own plates. An invoice plate that is not
+    // on their record must not show up as another person or eat a customer number.
+    const incomingId = String(incoming.customerId || "").trim();
+    const home = incomingId ? firstKeyByCustomer.get(incomingId) : "";
+    if (home) {
+      mergeCustomer(map, {
+        ...incoming,
+        listKey: home,
+        customerId: incomingId,
+        registration: "",
+        vehicle: "",
+        wofExpiry: "",
+      });
+      return;
+    }
     mergeCustomer(map, {
       ...incoming,
-      listKey: owned || undefined,
-      customerId: owned ? customerIdFromListKey(owned) : incoming.customerId || "",
+      customerId: incomingId,
     });
   }
 

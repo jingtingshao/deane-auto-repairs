@@ -17,6 +17,7 @@ let lineRows = [];
 let paymentRows = [];
 let billingDocs = [];
 let customerDirectory = [];
+let fillingBillForm = false;
 let listKind = "quote";
 let listFilter = "all";
 let listMonth = "";
@@ -721,13 +722,14 @@ function billingPlateHits(query) {
 
 function applyBillingPlateHit(hit) {
   if (!hit?.row) return;
-  Admin.fillCustomerSelect(billingCustomerSelect, customerDirectory, hit.row.customerId);
+  const row = Admin.customerById(customerDirectory, hit.row.customerId) || hit.row;
+  Admin.fillCustomerSelect(billingCustomerSelect, customerDirectory, row.customerId);
   Admin.fillVehicleSelect(
     billingVehicleSelect,
-    hit.row,
+    row,
     hit.vehicle.id || hit.vehicle.registration
   );
-  Admin.applyPartyToForm(billingForm, hit.row, hit.vehicle);
+  Admin.applyPartyToForm(billingForm, row, hit.vehicle);
   setBillingPlateFind(hit.vehicle.registration);
   const name = partyDisplayName(hit.row) || "Customer";
   const plate = String(hit.vehicle.registration || "").toUpperCase();
@@ -759,11 +761,17 @@ function onBillingPlateFindInput() {
   }
   const hits = billingPlateHits(input.value);
   const exact = hits.filter((h) => h.plate === q);
+  const savedCustomerId = String(currentBill?.customerId || billingCustomerSelect?.value || "").trim();
+  const invoiceAlreadySaved = Boolean(currentBill?.id && savedCustomerId);
   let chosen = null;
   if (exact.length === 1) chosen = exact[0];
   else if (q.length >= 3) {
     const prefix = hits.filter((h) => h.plate.startsWith(q));
-    if (prefix.length === 1) chosen = prefix[0];
+    if (prefix.length === 1) {
+      const sameCustomer =
+        !invoiceAlreadySaved || String(prefix[0].row.customerId || "") === savedCustomerId;
+      if (sameCustomer) chosen = prefix[0];
+    }
   }
   if (chosen) {
     applyBillingPlateHit(chosen);
@@ -778,7 +786,7 @@ function onBillingPlateFindInput() {
 
 function selectedBillingCustomer() {
   const id = billingCustomerSelect?.value || "";
-  return customerDirectory.find((row) => row.customerId === id) || null;
+  return Admin.customerById(customerDirectory, id);
 }
 
 function selectedBillingVehicle(row) {
@@ -822,26 +830,35 @@ function refreshBillingPartySelects(doc = currentBill) {
   const row = trustMatch
     ? matched
     : linkedId
-      ? customerDirectory.find((r) => r.customerId === linkedId) || null
+      ? Admin.customerById(customerDirectory, linkedId)
       : null;
+  const docPlate = String(doc?.registration || "")
+    .toUpperCase()
+    .replace(/[\s-]/g, "");
+  const vehicles = Admin.customerVehicles(row);
+  const plateMatch = vehicles.find(
+    (v) =>
+      String(v.registration || "")
+        .toUpperCase()
+        .replace(/[\s-]/g, "") === docPlate
+  );
+  const vehicle =
+    plateMatch ||
+    (!docPlate && vehicles.length === 1 ? vehicles[0] : null);
   Admin.fillVehicleSelect(
     billingVehicleSelect,
     row,
-    doc?.vehicleId || doc?.registration || ""
+    vehicle
+      ? vehicle.id || vehicle.registration
+      : !docPlate
+        ? doc?.vehicleId || ""
+        : ""
   );
-  if (row && trustMatch) {
-    const vehicle =
-      selectedBillingVehicle(row) ||
-      Admin.customerVehicles(row).find(
-        (v) =>
-          String(v.registration || "")
-            .toUpperCase()
-            .replace(/[\s-]/g, "") ===
-          String(doc?.registration || "")
-            .toUpperCase()
-            .replace(/[\s-]/g, "")
-      ) ||
-      (Admin.customerVehicles(row).length === 1 ? Admin.customerVehicles(row)[0] : null);
+  const vehiclePlate = String(vehicle?.registration || "")
+    .toUpperCase()
+    .replace(/[\s-]/g, "");
+  const plateAgrees = !docPlate || !vehiclePlate || vehiclePlate === docPlate;
+  if (row && trustMatch && vehicle && plateAgrees) {
     Admin.applyPartyToForm(billingForm, row, vehicle);
     if (doc?.vehicle) {
       const el = billingInput("vehicle");
@@ -871,14 +888,22 @@ function refreshBillingPartySelects(doc = currentBill) {
       if (el) el.value = value || "";
     };
     const listed = String(doc.customerId || "").trim()
-      ? customerDirectory.find((r) => r.customerId === doc.customerId) || null
+      ? Admin.customerById(customerDirectory, doc.customerId)
       : null;
     const keepId = listed && Admin.sameParty(listed, doc) ? listed.customerId : "";
+    const keptVehicle = keepId
+      ? Admin.customerVehicles(listed).find(
+          (v) =>
+            String(v.registration || "")
+              .toUpperCase()
+              .replace(/[\s-]/g, "") === docPlate
+        )
+      : null;
     set("customerId", keepId);
     set("customerName", doc.customerName || "");
     set("customerEmail", doc.customerEmail || "");
     set("customerPhone", doc.customerPhone || "");
-    set("vehicleId", keepId ? doc.vehicleId || "" : "");
+    set("vehicleId", keptVehicle ? keptVehicle.id || keptVehicle.registration : "");
     set("registration", doc.registration || "");
     set("vehicle", doc.vehicle || "");
   }
@@ -916,6 +941,8 @@ function billingInput(name) {
 }
 
 function fillForm(doc) {
+  fillingBillForm = true;
+  try {
   const set = (name, value) => {
     const el = billingInput(name);
     if (!el) return;
@@ -1052,6 +1079,9 @@ function fillForm(doc) {
   syncWofExpiryField();
   renderHistory(doc);
   updateActionButtons();
+  } finally {
+    fillingBillForm = false;
+  }
 }
 
 function formatHistoryWhen(iso) {
@@ -2099,7 +2129,7 @@ billingSearch?.addEventListener("input", renderBillingList);
 billingSearch?.addEventListener("search", renderBillingList);
 
 billingCustomerSelect?.addEventListener("change", async () => {
-  if (!canEditCustomer(currentBill)) return;
+  if (fillingBillForm || !canEditCustomer(currentBill)) return;
   const customerId = billingCustomerSelect.value;
   await loadCustomerDirectory();
   Admin.fillCustomerSelect(billingCustomerSelect, customerDirectory, customerId);
@@ -2108,7 +2138,7 @@ billingCustomerSelect?.addEventListener("change", async () => {
   scheduleBillAutosave();
 });
 billingVehicleSelect?.addEventListener("change", () => {
-  if (!canEditCustomer(currentBill)) return;
+  if (fillingBillForm || !canEditCustomer(currentBill)) return;
   syncBillingPartyFields();
   scheduleBillAutosave();
 });
@@ -2408,8 +2438,12 @@ document.getElementById("btn-add-deposit-30")?.addEventListener("click", () => {
 window.addEventListener("beforeunload", () => {
   billAutosave.flush();
 });
-billingForm?.addEventListener("input", scheduleBillAutosave);
-billingForm?.addEventListener("change", scheduleBillAutosave);
+function onBillFormEdited() {
+  if (fillingBillForm) return;
+  scheduleBillAutosave();
+}
+billingForm?.addEventListener("input", onBillFormEdited);
+billingForm?.addEventListener("change", onBillFormEdited);
 
 /** Retail prices set incl GST (e.g. $288) cannot be stored exactly ex GST, so snap back to the whole dollar. */
 function wholeDollarIncl(excl) {
