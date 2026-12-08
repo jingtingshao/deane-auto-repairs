@@ -11075,14 +11075,28 @@ app.post("/api/reorder/clear", requireOwnerAdmin, (req, res) => {
   try {
     const rawSupplier = String(req.body?.supplier || "").trim();
     if (!rawSupplier) return res.status(400).json({ error: "Choose a supplier." });
+    if (supplierNames.isPlaceholderSupplierName(rawSupplier)) {
+      return res.status(400).json({ error: "That is not a supplier on the order list." });
+    }
     const supplier = reorderLib.supplierLabel(rawSupplier);
+    const itemId = String(req.body?.itemId || "").trim();
+    if (itemId) {
+      const current = reorderPayload();
+      const group = (current.suppliers || []).find(
+        (row) => reorderLib.supplierKey(row.supplier) === reorderLib.supplierKey(supplier)
+      );
+      const line = (group?.lines || []).find((row) => row.id === itemId);
+      if (!line) return res.status(400).json({ error: "That part is not on this order list." });
+    }
     const rows = readJsonArray(REORDER_RESETS_FILE, "reorder resets");
-    rows.push({
+    const entry = {
       id: randomUUID(),
       supplier,
       at: nowIso(),
-    });
-    writeJsonArray(REORDER_RESETS_FILE, rows.slice(-400));
+    };
+    if (itemId) entry.itemId = itemId;
+    rows.push(entry);
+    writeJsonArray(REORDER_RESETS_FILE, rows.slice(-4000));
     res.json(reorderPayload());
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message || "Could not clear the order list." });

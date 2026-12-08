@@ -16,22 +16,49 @@ function isShelfUse(movement) {
 }
 
 function supplierLabel(value) {
-  return supplierNames.canonicalSupplierName(value) || "No supplier";
+  const name = supplierNames.canonicalSupplierName(value);
+  if (!name || supplierNames.isPlaceholderSupplierName(value)) return "No supplier";
+  return name;
 }
 
 function supplierKey(value) {
+  if (supplierNames.isPlaceholderSupplierName(value)) {
+    return supplierNames.supplierMatchKey(value) || "no supplier";
+  }
   return supplierNames.supplierMatchKey(supplierLabel(value)) || "no supplier";
 }
 
-function latestReset(resets, key) {
+/** Card key. A city or "PAYMENT ADVICE" is not its own supplier. */
+function groupKey(value) {
+  return supplierNames.supplierMatchKey(supplierLabel(value)) || "no supplier";
+}
+
+function resetItemId(row) {
+  return String(row?.itemId || "").trim();
+}
+
+function latestMatching(resets, match) {
   let best = null;
   for (const row of resets || []) {
-    if (supplierKey(row?.supplier) !== key) continue;
+    if (!match(row)) continue;
     const at = String(row.at || "");
     if (!at) continue;
     if (!best || at > String(best.at || "")) best = row;
   }
   return best;
+}
+
+/** Whole-supplier clear. A one-line clear does not move this time. */
+function latestSupplierReset(resets, key) {
+  return latestMatching(resets, (row) => !resetItemId(row) && supplierKey(row?.supplier) === key);
+}
+
+function latestItemReset(resets, key, itemId) {
+  if (!itemId) return null;
+  return latestMatching(
+    resets,
+    (row) => resetItemId(row) === itemId && supplierKey(row?.supplier) === key
+  );
 }
 
 function afterReset(movement, reset) {
@@ -54,7 +81,7 @@ function buildReorderList(input = {}) {
 
   function bucket(rawSupplier) {
     const supplier = supplierLabel(rawSupplier);
-    const key = supplierKey(supplier);
+    const key = groupKey(rawSupplier);
     let group = groups.get(key);
     if (!group) {
       group = { key, supplier, lines: new Map() };
@@ -66,10 +93,16 @@ function buildReorderList(input = {}) {
   for (const movement of movements) {
     if (!isShelfUse(movement)) continue;
     const item = itemById.get(movement.itemId);
-    const group = bucket(item?.supplier || movement.supplier || "");
-    if (!afterReset(movement, latestReset(resets, group.key))) continue;
+    const rawSupplier = item?.supplier || movement.supplier || "";
+    const group = bucket(rawSupplier);
     const id = item?.id || String(movement.itemId || "");
     if (!id) continue;
+    const rawKey = supplierKey(rawSupplier);
+    const gates = [latestSupplierReset(resets, group.key), latestItemReset(resets, group.key, id)];
+    if (rawKey !== group.key) {
+      gates.push(latestSupplierReset(resets, rawKey), latestItemReset(resets, rawKey, id));
+    }
+    if (!gates.every((reset) => afterReset(movement, reset))) continue;
     const line = group.lines.get(id) || {
       id,
       name: item?.name || "Part",
@@ -83,13 +116,14 @@ function buildReorderList(input = {}) {
   }
 
   for (const reset of resets) {
+    if (resetItemId(reset)) continue;
     const named = String(reset?.supplier || "").trim();
-    if (!named) continue;
+    if (!named || supplierNames.isPlaceholderSupplierName(named)) continue;
     bucket(named);
   }
 
   const suppliers = [...groups.values()].map((group) => {
-    const reset = latestReset(resets, group.key);
+    const reset = latestSupplierReset(resets, group.key);
     const lines = [...group.lines.values()]
       .filter((line) => line.qtyUsed > 0.0005)
       .sort((a, b) => b.qtyUsed - a.qtyUsed || String(a.name).localeCompare(String(b.name)));

@@ -3281,6 +3281,16 @@ label.check input {
   opacity: 0.45;
 }
 
+.reorder-table .reorder-line-action {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.reorder-table .reorder-line-action button {
+  padding: 0.45rem 0.75rem;
+}
+
 @media (max-width: 640px) {
   .reorder-card header {
     flex-direction: column;
