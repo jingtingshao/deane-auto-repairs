@@ -1,10 +1,10 @@
 /** Fixed-price packages aligned to the public website.
- * Advertised package prices ($79 / $99 / $199 / $299 / $125) are GST-inclusive.
+ * Advertised package prices ($49 special / $99 / $199 / $299 / $125) are GST-inclusive.
  * Line unitPriceIncl fields are stored excl. GST.
  * GST on advertised packages uses IRD 3/23 of the inclusive amount so totals
- * match the website ($79, $99, $125, $199, $299, $278, $378).
- * The homepage WOF card and opening popup show the $49 special until 31 December 2026.
- * The WOF details page and other pages stay on the regular price.
+ * match the website ($49 special, $99, $125, $199, $299, $278, $378).
+ * Public pages advertise the $49 WOF special until 31 December 2026.
+ * After that date, invoice and homepage fall back to the regular $79 price.
  */
 
 const GST_RATE = 0.15;
