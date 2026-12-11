@@ -423,17 +423,18 @@ function buildBillingPdf(doc) {
         const note = String(doc.discountNote || "").trim();
         row(
           note ? `Discount — ${note}` : "Discount",
-          `−${money(totals.discountNet)}`
+          // ASCII hyphen: Helvetica cannot draw Unicode minus (shows as ")
+          `-${money(totals.discountNet)}`
         );
       }
       row("GST (15%)", money(totals.gst));
       row("Total incl. GST", money(totals.totalIncl), true);
       if (isInvoice && payment) {
         if (payment.amountPaid > 0) {
-          row("Amount paid", `−${money(payment.amountPaid)}`);
+          row("Amount paid", `-${money(payment.amountPaid)}`);
         }
         if (payment.referralCreditTotal > 0) {
-          row("Referral credits", `−${money(payment.referralCreditTotal)}`);
+          row("Referral credits", `-${money(payment.referralCreditTotal)}`);
         }
         row(
           paidInFull ? "Nothing to pay" : "Balance due",
