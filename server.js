@@ -7979,9 +7979,11 @@ app.get("/api/billing", requireAdmin, (req, res) => {
       };
     })
     .sort((a, b) => {
-      // Overdue unpaid invoices first, then newest by issue/send date.
+      // Overdue unpaid invoices first, then newest date, then highest invoice number.
       if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
-      return String(b.sortAt || "").localeCompare(String(a.sortAt || ""));
+      const byDate = String(b.sortAt || "").localeCompare(String(a.sortAt || ""));
+      if (byDate) return byDate;
+      return String(b.number || "").localeCompare(String(a.number || ""), "en", { numeric: true });
     });
   res.json(docs);
 });

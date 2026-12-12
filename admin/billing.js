@@ -556,6 +556,12 @@ function renderBillingList() {
   const kindDocs = billingDocs.filter((d) => matchesListFilter(d) && matchesPartyFilter(d));
   const query = billingSearch?.value || "";
   const docs = kindDocs.filter((d) => matchesBillingSearch(d, query));
+  docs.sort((a, b) => {
+    if (Boolean(a.overdue) !== Boolean(b.overdue)) return a.overdue ? -1 : 1;
+    const byDate = String(b.sortAt || "").localeCompare(String(a.sortAt || ""));
+    if (byDate) return byDate;
+    return String(b.number || "").localeCompare(String(a.number || ""), "en", { numeric: true });
+  });
 
   if (listKind === "invoice") {
     billingList.innerHTML = `
