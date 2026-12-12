@@ -189,6 +189,7 @@ function renderPresetButtons() {
 }
 
 async function createDoc(presetId, extras = {}) {
+  serviceStockDismissed = false;
   try {
     await loadCatalog();
     const preset = (catalogMeta?.presets || []).find((p) => p.id === presetId);
@@ -921,6 +922,7 @@ function resetBillingPartyFields() {
 }
 
 async function openDoc(id) {
+  serviceStockDismissed = false;
   await loadCustomerDirectory();
   currentBill = await Admin.api(`/api/billing/${id}`);
   listKind = currentBill.kind === "invoice" ? "invoice" : "quote";
@@ -1166,6 +1168,19 @@ function lineLooksLikePackageService(description) {
   );
 }
 
+/** Oil and an oil filter are included. The invoice still has to name which ones left the shelf. */
+function lineNeedsServiceStock(description) {
+  const d = String(description || "").trim().toLowerCase();
+  if (!d || d.includes("pre-purchase") || /\bwof\b/.test(d)) return false;
+  return (
+    d.includes("basic service") ||
+    d.includes("standard service") ||
+    (d.includes("premium") && d.includes("service")) ||
+    (d.includes("diesel") && d.includes("service")) ||
+    d.includes("european service")
+  );
+}
+
 /** Service, WOF, and PPI lines go above the parts and stock used. */
 function lineIsHeadline(description) {
   return lineLooksLikePackageService(description) || lineLooksLikeWof(description);
@@ -1337,13 +1352,14 @@ function renderQuickAdds() {
           return;
         }
         lineRows.push(tyreStewardshipFeeDraft(1));
-      } else if (lineIsHeadline(item.description)) {
+      } else if (lineIsHeadline(item.description) || lineNeedsServiceStock(item.description)) {
         const blankFirst =
           lineRows.length === 1 && !String(lineRows[0].description || "").trim() && !(Number(lineRows[0].unitPriceIncl) > 0);
         if (blankFirst) lineRows = [];
         let at = 0;
         while (at < lineRows.length && lineIsHeadline(lineRows[at].description)) at += 1;
         lineRows.splice(at, 0, newLine(item));
+        if (lineNeedsServiceStock(item.description)) serviceStockDismissed = false;
       } else {
         lineRows.push(newLine(item));
       }
@@ -1483,6 +1499,7 @@ function renderLines() {
   renderTotals();
   syncWofExpiryField();
   updateConsumableQuickLabel();
+  refreshServiceStockPrompt();
 }
 
 function updateConsumableQuickLabel() {
@@ -2496,6 +2513,143 @@ function syncTyreFeeQty(tyreLine) {
   if (totalCell) totalCell.textContent = money(lineAmounts(fee).totalIncl);
 }
 
+let serviceStockRows = null;
+let serviceStockDismissed = false;
+let serviceStockOptionsReady = false;
+
+function stockUseLabel(item) {
+  const name = String(item?.name || "").trim();
+  const part = String(item?.partNumber || "").trim();
+  const supplier = String(item?.supplier || "").trim();
+  const bits = [name];
+  if (part && !name.toLowerCase().includes(part.toLowerCase())) bits.push(part);
+  if (supplier) bits.push(supplier);
+  return bits.filter(Boolean).join(" · ");
+}
+
+function stockOnHandLabel(item) {
+  const qty = Number(item?.qtyOnHand) || 0;
+  const unit = item?.unit === "litre" ? " L" : "";
+  return `${qty}${unit} on hand`;
+}
+
+function lineUsesStockCategory(line, rows, category) {
+  const linked = rows.find((row) => row.id === String(line?.stockItemId || "").trim());
+  if (linked?.category === category) return true;
+  const text = String(line?.description || "");
+  if (category === "oil_filter") return /oil filter/i.test(text);
+  if (category === "engine_oil") {
+    return /engine oil|机油|\d\s*w\s*[- ]?\s*\d{2}/i.test(text) && !/filter/i.test(text);
+  }
+  return false;
+}
+
+function fillServiceStockSelect(select, rows, placeholder) {
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML =
+    `<option value="">${Admin.escapeHtml(placeholder)}</option>` +
+    rows
+      .map((row) => {
+        const label = `${stockUseLabel(row)} · ${stockOnHandLabel(row)}`;
+        return `<option value="${Admin.escapeAttr(row.id)}">${Admin.escapeHtml(label)}</option>`;
+      })
+      .join("");
+  if (current && rows.some((row) => row.id === current)) select.value = current;
+}
+
+async function refreshServiceStockPrompt() {
+  const panel = document.getElementById("billing-service-stock");
+  if (!panel) return;
+  const editable = canEditLines(currentBill);
+  const needsService = lineRows.some((line) => lineNeedsServiceStock(line.description));
+  if (!editable || !needsService || serviceStockDismissed) {
+    panel.hidden = true;
+    return;
+  }
+  if (!serviceStockRows) {
+    try {
+      const rows = await Admin.api("/api/inventory");
+      serviceStockRows = Array.isArray(rows) ? rows : [];
+    } catch {
+      panel.hidden = true;
+      return;
+    }
+  }
+  const needOil = !lineRows.some((line) => lineUsesStockCategory(line, serviceStockRows, "engine_oil"));
+  const needFilter = !lineRows.some((line) => lineUsesStockCategory(line, serviceStockRows, "oil_filter"));
+  if (!needOil && !needFilter) {
+    panel.hidden = true;
+    return;
+  }
+  const oils = serviceStockRows
+    .filter((row) => row.category === "engine_oil")
+    .sort((a, b) => stockUseLabel(a).localeCompare(stockUseLabel(b)));
+  const filters = serviceStockRows
+    .filter((row) => row.category === "oil_filter")
+    .sort((a, b) => stockUseLabel(a).localeCompare(stockUseLabel(b), undefined, { numeric: true }));
+  if (!serviceStockOptionsReady) {
+    fillServiceStockSelect(document.getElementById("billing-service-oil"), oils, "Choose oil");
+    fillServiceStockSelect(document.getElementById("billing-service-filter"), filters, "Choose oil filter");
+    serviceStockOptionsReady = true;
+  }
+  const oilField = document.getElementById("billing-service-oil-field");
+  const litresField = document.getElementById("billing-service-litres-field");
+  const filterField = document.getElementById("billing-service-filter-field");
+  if (oilField) oilField.hidden = !needOil;
+  if (litresField) litresField.hidden = !needOil;
+  if (filterField) filterField.hidden = !needFilter;
+  panel.hidden = false;
+}
+
+function includedStockLine(item, qty) {
+  return newLine({
+    description: stockUseLabel(item),
+    qty,
+    unitPriceIncl: 0,
+    gstInclUnit: 0,
+    stockItemId: item.id,
+  });
+}
+
+function serviceStockInsertAt() {
+  let at = 0;
+  while (
+    at < lineRows.length &&
+    (lineIsHeadline(lineRows[at].description) || lineNeedsServiceStock(lineRows[at].description))
+  ) {
+    at += 1;
+  }
+  return at;
+}
+
+function addServiceStockLines() {
+  const rows = serviceStockRows || [];
+  const needOil = !document.getElementById("billing-service-oil-field")?.hidden;
+  const needFilter = !document.getElementById("billing-service-filter-field")?.hidden;
+  const oil = needOil ? rows.find((row) => row.id === document.getElementById("billing-service-oil")?.value) : null;
+  const filter = needFilter
+    ? rows.find((row) => row.id === document.getElementById("billing-service-filter")?.value)
+    : null;
+  if (!oil && !filter) {
+    alert("Choose the engine oil, the oil filter, or both.");
+    return;
+  }
+  let at = serviceStockInsertAt();
+  if (oil) {
+    const litres = Math.round((Number(document.getElementById("billing-service-litres")?.value) || 0) * 1000) / 1000;
+    if (!(litres > 0)) {
+      alert("Enter how many litres of oil were used.");
+      return;
+    }
+    lineRows.splice(at, 0, includedStockLine(oil, litres));
+    at += 1;
+  }
+  if (filter) lineRows.splice(at, 0, includedStockLine(filter, 1));
+  renderLines();
+  scheduleBillAutosave();
+}
+
 function addLineFromStock(item) {
   if (!canEditLines(currentBill)) return;
   const description = [item?.name, item?.partNumber].filter(Boolean).join(" ");
@@ -2527,6 +2681,15 @@ function addLineFromStock(item) {
   renderTotals();
   scheduleBillAutosave();
 }
+
+document.getElementById("billing-service-stock-add")?.addEventListener("click", () => {
+  addServiceStockLines();
+});
+document.getElementById("billing-service-stock-skip")?.addEventListener("click", () => {
+  serviceStockDismissed = true;
+  const panel = document.getElementById("billing-service-stock");
+  if (panel) panel.hidden = true;
+});
 
 window.DeaneBilling = { showList, openDoc, createFromJob, addLineFromStock };
 })();

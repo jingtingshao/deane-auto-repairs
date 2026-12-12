@@ -2976,6 +2976,38 @@ label.check input {
   background: #fff8e1;
 }
 
+.service-stock {
+  margin: 0.65rem 0 0.85rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid #f0c36d;
+  background: #fff8e1;
+  border-radius: 8px;
+}
+
+.service-stock-lead {
+  margin: 0;
+}
+
+.service-stock-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) 7rem minmax(0, 1.5fr);
+  gap: 0.65rem;
+  margin: 0.65rem 0;
+}
+
+.service-stock-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .service-stock-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .stock-results {
   border: 1px solid var(--line);
   background: #fff;

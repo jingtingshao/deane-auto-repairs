@@ -1124,6 +1124,31 @@
                   Excl. GST and Incl. GST can both include cents. Type either price and the other updates. The line total on the right is the GST-inclusive amount. Type a tyre size such as 205/60R16 and the Tyre stewardship fee ($6.65 ex GST) is added under it, or use + Fee / + Tyre stewardship $6.65.
                 </p>
                 <div id="quick-adds" class="preset-row"></div>
+                <div id="billing-service-stock" class="service-stock" hidden>
+                  <p class="service-stock-lead">
+                    <strong>Which oil and oil filter?</strong>
+                    They stay $0 on the invoice because they are included in the service, and those litres and that filter come off stock.
+                    Air and cabin filters are extra — use Search stock when you charge for them.
+                  </p>
+                  <div class="service-stock-grid">
+                    <label id="billing-service-oil-field">
+                      Engine oil
+                      <select id="billing-service-oil"></select>
+                    </label>
+                    <label id="billing-service-litres-field">
+                      Litres
+                      <input id="billing-service-litres" type="number" min="0.1" step="0.1" value="4" />
+                    </label>
+                    <label id="billing-service-filter-field">
+                      Oil filter
+                      <select id="billing-service-filter"></select>
+                    </label>
+                  </div>
+                  <div class="preset-row">
+                    <button type="button" class="primary" id="billing-service-stock-add">Add to invoice</button>
+                    <button type="button" class="ghost" id="billing-service-stock-skip">Hide for now</button>
+                  </div>
+                </div>
                 <label class="list-search" id="billing-stock-search-label" data-admin-only>
                   Search stock
                   <input id="billing-stock-search" type="search" placeholder="Part, number, car, or supplier" autocomplete="off" />
