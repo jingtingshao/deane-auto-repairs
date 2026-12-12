@@ -1235,7 +1235,8 @@ function resolveJobStockItem(items, part) {
     if (itemName.length < 4) return false;
     return name === itemName || name.startsWith(`${itemName} `) || itemName.startsWith(`${name} `);
   });
-  return named.length === 1 ? named[0] : null;
+  if (named.length === 1) return named[0];
+  return inventoryLib.matchEngineOil(items, `${part?.partNumber || ""} ${description}`) || null;
 }
 
 /** Job parts matched from a supplier invoice line that was never added to stock: bought for this car, not taken off the shelf. */
@@ -1468,7 +1469,8 @@ function invoiceLineStockItem(items, line) {
   const name = stockNameKey(description);
   if (name.length < 4) return null;
   const named = items.filter((row) => stockNameKey(row.name) === name);
-  return named.length === 1 ? named[0] : null;
+  if (named.length === 1) return named[0];
+  return inventoryLib.matchEngineOil(items, `${line?.partNumber || ""} ${description}`) || null;
 }
 
 function invoiceStockUse(invoice, items) {
@@ -1478,7 +1480,8 @@ function invoiceStockUse(invoice, items) {
     const description = String(line?.description || "").trim();
     const item = invoiceLineStockItem(items, line);
     if (!item) continue;
-    const qty = Math.max(0, Number(line.qty) || 0);
+    const qty =
+      item.category === "engine_oil" ? inventoryLib.oilFillQty(line) : Math.max(0, Number(line.qty) || 0);
     wanted[item.id] = roundStockQty((wanted[item.id] || 0) + qty);
     if (!descriptions[item.id]) {
       descriptions[item.id] = {
@@ -1528,6 +1531,30 @@ function stockTakenForJob(movements, job) {
     taken[id] = roundStockQty((taken[id] || 0) - (Number(row.qtyDelta) || 0));
   }
   return taken;
+}
+
+/** A $0 oil line keeps the litres written in it, and remembers which drum it came from. */
+function rememberOilOnInvoice(invoice, items) {
+  if (!invoice || invoice.kind !== "invoice" || invoice.status === "void") return false;
+  let changed = false;
+  for (const line of invoice.lines || []) {
+    const description = String(line?.description || "").trim();
+    if (!description || jobsLib.isNonPartInvoiceLine(description)) continue;
+    const item = invoiceLineStockItem(items, line);
+    if (!item || item.category !== "engine_oil") continue;
+    if (String(line.stockItemId || "").trim() !== item.id) {
+      line.stockItemId = item.id;
+      changed = true;
+    }
+    const price = Number(line.unitPriceIncl) || Number(line.gstInclUnit) || 0;
+    if (price > 0) continue;
+    const fill = inventoryLib.oilFillQty(line);
+    if (fill > 0 && roundStockQty(fill) !== roundStockQty(line.qty)) {
+      line.qty = fill;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** Invoice lines are what left the shelf. A corrected battery puts the old one back and takes the new one. */
@@ -1619,8 +1646,10 @@ function syncJobFromInvoiceExtras(docs, invoice) {
   const index = jobs.findIndex((j) => j.id === ensured.job.id);
   if (index < 0) return ensured;
   const merged = extras.length ? jobsLib.mergeNewParts(jobs[index], extras) : false;
+  const oilLinked = rememberOilOnInvoice(invoice, readInventoryItems());
   const aligned = alignJobStockWithInvoice(jobs[index], invoice);
   const issued = issueJobStock(jobs[index]);
+  if (oilLinked) writeBilling(docs);
   if (merged || aligned || issued) {
     jobs[index].updatedAt = nowIso();
     writeJobs(jobs);
@@ -1633,12 +1662,15 @@ function syncJobFromInvoiceExtras(docs, invoice) {
 function alignStoredInvoiceStock() {
   const docs = readBilling();
   const jobs = readJobs();
+  const items = readInventoryItems();
   let changed = false;
+  let billsChanged = false;
   for (const invoice of docs) {
     if (invoice?.kind !== "invoice" || invoice.status === "void" || !invoice.jobId) continue;
     const job = jobs.find((row) => row.id === invoice.jobId);
     if (!job) continue;
     try {
+      if (rememberOilOnInvoice(invoice, items)) billsChanged = true;
       if (alignJobStockWithInvoice(job, invoice)) {
         job.updatedAt = nowIso();
         changed = true;
@@ -1648,6 +1680,29 @@ function alignStoredInvoiceStock() {
     }
   }
   if (changed) writeJobs(jobs);
+  if (billsChanged) writeBilling(docs);
+}
+
+/** 205L of 5W-30 is already in the workshop. The supplier invoice arrives later, so book the drum once. */
+function record5w30ReceivedBeforeInvoice() {
+  const items = readInventoryItems();
+  const movements = readInventoryMovements();
+  const added = inventoryLib.addBulkOilOpening(
+    items,
+    movements,
+    {
+      id: randomUUID(),
+      movementId: randomUUID(),
+      grade: "5W-30",
+      litres: 205,
+      name: "Engine oil 5W-30",
+    },
+    nowIso()
+  );
+  if (!added) return;
+  writeInventoryItems(items);
+  writeInventoryMovements(movements);
+  console.log(`Booked ${added.movement.qtyDelta} L of ${added.item.name} before the supplier invoice.`);
 }
 
 function unlinkJobFromBilling(jobId) {
@@ -11371,7 +11426,10 @@ app.post("/api/inventory/receive", requireOwnerAdmin, (req, res) => {
       { ...body, id: randomUUID(), movementId: randomUUID() },
       nowIso()
     );
-    if (!result.already) {
+    if (result.settled) {
+      writeInventoryItems(items);
+      writeInventoryMovements(movements);
+    } else if (!result.already) {
       if (!result.movement.id) result.movement.id = randomUUID();
       if (result.created && !result.item.createdAt) result.item.createdAt = result.movement.createdAt;
       writeInventoryItems(items);
@@ -11383,6 +11441,7 @@ app.post("/api/inventory/receive", requireOwnerAdmin, (req, res) => {
       item: result.item ? inventoryLib.presentItem(result.item) : null,
       created: result.created,
       already: result.already,
+      settled: Boolean(result.settled),
     });
   } catch (err) {
     res.status(err.status || 400).json({ error: err.message });
@@ -11433,11 +11492,12 @@ async function parseTyrePriceUploadFile(file) {
   const JSZip = require("jszip");
   const zip = await JSZip.loadAsync(file.buffer);
   const jsonEntry =
+    zip.file("yokohama-pictures-only.json") ||
     zip.file("yokohama-tyre-price-data.json") ||
     zip.file("tyre-price-data.json") ||
     Object.values(zip.files).find((f) => !f.dir && /\.json$/i.test(f.name) && !/image-debug|api-samples/i.test(f.name));
   if (!jsonEntry) {
-    const err = new Error("That zip has no tyre-price-data.json inside.");
+    const err = new Error("That zip has no tyre price / pictures JSON inside.");
     err.status = 400;
     throw err;
   }
@@ -11803,9 +11863,22 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
     // Pictures-only zip: add tread photos without replacing any supplier costs.
     if (parsed.picturesOnly) {
       if (!pictureBuffers.length) {
-        return res.status(400).json({ error: "That pictures-only zip has no image files inside." });
+        return res.status(400).json({
+          error:
+            "That pictures-only file has no image files inside. Upload yokohama-pictures-only.zip (the zip), not the JSON alone.",
+        });
       }
       await savePictures();
+      // Drop leftover Yokohama logo bars (~2KB) so the site does not keep showing them.
+      let logosCleared = 0;
+      try {
+        const brands = new Set(pictureBuffers.map((p) => String(p.brand || "").trim()).filter(Boolean));
+        for (const brand of brands) {
+          logosCleared += tyreImages.clearTinyLogos({ brand, maxBytes: 4_000 }) || 0;
+        }
+      } catch (err) {
+        console.warn("clearTinyLogos failed:", err.message || err);
+      }
       publicTyreHttpCache = { sig: "", json: "", gzip: null };
       if (!picturesSaved) {
         return res.status(400).json({
@@ -11819,6 +11892,7 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
         rowCount: readTyrePriceRows().length,
         scrapedOn: readTyrePriceState().scrapedOn || scrapedOn,
         picturesSaved,
+        logosCleared,
         pictureErrors: pictureErrors.slice(0, 8),
         changes: null,
         email: { skipped: "Pictures only — prices unchanged" },
@@ -11877,6 +11951,19 @@ app.post("/api/tyre-prices/upload", requireOwnerAdmin, tyrePriceUpload.single("f
             `That file only has ${rows.length} tyres, but the shop already has ${oldCount}. ` +
             `Upload yokohama-tyre-upload.zip (merge) or a full tyre-price-data.json. ` +
             `Or press Refresh prices now to re-download Tyremax / Wing / Value / Blairs.`,
+        });
+      }
+    }
+
+    // Final safety net: refuse any upload that would shrink the whole catalogue sharply.
+    {
+      const oldCount = readTyrePriceRows().length;
+      if (oldCount >= 500 && rows.length < oldCount * 0.7) {
+        return res.status(400).json({
+          error:
+            `Refused: that upload would drop the list from ${oldCount} to ${rows.length} tyres. ` +
+            `Press Refresh prices now to restore suppliers, or upload a full merge zip. ` +
+            `For Yokohama photos only, use yokohama-pictures-only.zip.`,
         });
       }
     }
@@ -12232,6 +12319,7 @@ try {
   unifyStoredSupplierNames();
   mergeWingMazzini225();
   mergeDuplicatePartLines();
+  record5w30ReceivedBeforeInvoice();
   alignStoredInvoiceStock();
 } catch (err) {
   console.error("Could not unify supplier names:", err);

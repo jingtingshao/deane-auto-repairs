@@ -782,10 +782,10 @@
               <legend>Supplier price data</legend>
               <p id="tyre-data-info" class="muted small"></p>
               <p id="tyre-refresh-info" class="muted small"></p>
-              <p class="muted small">Yokohama dealer costs only work from a New Zealand workshop PC (Render cannot open dealers.yokohama.co.nz). On that PC run <code>node scripts/scrape-yokohama.js</code>, then upload <code>exports/yokohama-tyre-upload.zip</code> here (prices + photos). That zip merges Yokohama only and keeps Tyremax / Wing / Value / Blairs.</p>
+              <p class="muted small">Yokohama dealer costs: on the workshop PC run <code>node scripts/scrape-yokohama.js</code>, then upload <code>exports/yokohama-tyre-upload.zip</code> (merges Yokohama costs only — keeps Tyremax / Wing / Value / Blairs). Yokohama photos only: run <code>node scripts/build-yokohama-public-photos.js</code>, then upload <code>exports/yokohama-pictures-only.zip</code> (does not change prices). If the tyre count looks low after an upload, press <strong>Refresh prices now</strong> and do not Publish until the count is back up.</p>
               <div class="line-actions">
                 <button type="button" id="btn-tyre-refresh" class="primary">Refresh prices now</button>
-                <button type="button" id="btn-tyre-upload" class="ghost">Upload new price data</button>
+                <button type="button" id="btn-tyre-upload" class="ghost">Upload price or photo zip</button>
                 <input id="tyre-upload-input" type="file" accept=".json,.zip,application/json,application/zip" hidden />
                 <button type="button" id="btn-tyre-export" class="ghost">Download for Excel</button>
               </div>
