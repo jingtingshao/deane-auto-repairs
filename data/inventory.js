@@ -490,9 +490,247 @@ function findBatteryMatch(items, input) {
   );
 }
 
+/** "5W30", "5W-30" and "5w 30" are the same grade. */
+function oilGrade(text) {
+  const match = String(text || "").match(/(\d{1,2})\s*w\s*[- ]?\s*(\d{2})\b/i);
+  if (!match) return "";
+  return `${Number(match[1])}W-${match[2]}`;
+}
+
+function oilGradeText(row) {
+  return `${row?.name || ""} ${row?.partNumber || ""} ${row?.notes || ""}`;
+}
+
+function oilsForGrade(items, grade) {
+  if (!grade) return [];
+  return (items || []).filter((row) => {
+    if (!row || oilGrade(oilGradeText(row)) !== grade) return false;
+    return row.category === "engine_oil" || row.unit === "litre";
+  });
+}
+
+function blankSupplier(value) {
+  return !supplierNames.supplierMatchKey(value);
+}
+
+/**
+ * Same grade and same supplier share one stock line.
+ * A different supplier is a different line.
+ * A workshop invoice that does not name the supplier uses the newest drum that still has oil.
+ */
+function pickEngineOil(items, grade, supplier) {
+  const hits = oilsForGrade(items, grade);
+  if (!hits.length) return null;
+  const wanted = supplierNames.supplierMatchKey(supplier);
+  if (wanted) {
+    const supplied = hits.filter((row) => {
+      const key = supplierNames.supplierMatchKey(row.supplier);
+      return Boolean(key) && key === wanted;
+    });
+    if (supplied.length === 1) return supplied[0];
+    if (supplied.length > 1) return null;
+    const awaiting = hits.filter((row) => blankSupplier(row.supplier));
+    return awaiting.length === 1 ? awaiting[0] : null;
+  }
+  if (hits.length === 1) return hits[0];
+  const suppliers = new Set(hits.map((row) => supplierNames.supplierMatchKey(row.supplier)));
+  if (suppliers.size < 2) return null;
+  const inStock = hits.filter((row) => Number(row.qtyOnHand) > 0);
+  const pool = inStock.length ? inStock : hits;
+  if (pool.length === 1) return pool[0];
+  return pool
+    .slice()
+    .sort((a, b) => String(b.createdAt || b.updatedAt || "").localeCompare(String(a.createdAt || a.updatedAt || "")))[0];
+}
+
+function matchEngineOil(items, text, supplier) {
+  const grade = oilGrade(text);
+  const hits = oilsForGrade(items, grade);
+  let wanted = supplier;
+  if (blankSupplier(wanted)) {
+    const mentioned = hits.filter((row) => {
+      const name = String(row.supplier || "").trim();
+      return name.length >= 3 && String(text || "").toLowerCase().includes(name.toLowerCase());
+    });
+    if (mentioned.length === 1) wanted = mentioned[0].supplier;
+  }
+  return pickEngineOil(items, grade, wanted);
+}
+
+/**
+ * A $0 invoice line often says "5W-30 6.9L" with qty 1.
+ * The litres in the wording are what left the drum. A priced line keeps its qty.
+ */
+function oilFillQty(line) {
+  const qty = roundQty(Math.max(0, Number(line?.qty) || 0));
+  const price = Number(line?.unitPriceIncl) || Number(line?.gstInclUnit) || 0;
+  if (price > 0) return qty;
+  const text = `${line?.description || ""} ${line?.partNumber || ""}`;
+  if (!oilGrade(text) && !/机油|engine oil|magnatec/i.test(text)) return qty;
+  const fills = [];
+  const re = /(\d+(?:\.\d+)?)\s*(?:l|litres?|ltr)\b/gi;
+  let found;
+  while ((found = re.exec(text))) fills.push(Number(found[1]));
+  const fill = fills.find((n) => n >= 0.5 && n <= 12);
+  if (fill != null && (qty === 0 || qty === 1)) return roundQty(fill);
+  return qty;
+}
+
+/** A supplier line for one 205L drum is 205 litres, not 1 each. Qty already in litres is left as entered. */
+function expandOilDrumPurchase(input) {
+  const text = `${input?.name || ""} ${input?.partNumber || ""} ${input?.rawLineText || ""} ${input?.notes || ""}`;
+  const grade = oilGrade(text);
+  if (!grade) return input || {};
+  const pack = text.match(/(\d{2,3}(?:\.\d+)?)\s*(?:l|litres?|ltr)\b/i);
+  if (!pack) return input || {};
+  const packLitres = Number(pack[1]);
+  if (!(packLitres >= 20)) return input || {};
+  const drums = roundQty(input?.qty);
+  if (!(drums > 0) || drums > 10) return input || {};
+  const litres = roundQty(drums * packLitres);
+  const drumCost = Number(input?.costPrice) || 0;
+  return {
+    ...input,
+    category: input?.category || "engine_oil",
+    qty: litres,
+    costPrice: drumCost > 40 ? roundMoney(drumCost / litres) : drumCost,
+  };
+}
+
+/** Cost and sell from the latest oil receipt. The same grade wins over a different grade. */
+function lastOilPurchase(items, movements, grade) {
+  const oils = (items || []).filter(
+    (row) => row && (row.category === "engine_oil" || row.unit === "litre") && oilGrade(oilGradeText(row))
+  );
+  const byId = new Map(oils.map((row) => [row.id, row]));
+  const receipts = (movements || [])
+    .filter((row) => byId.has(row.itemId) && Number(row.qtyDelta) > 0 && Number(row.costPrice) > 0)
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  const picked =
+    receipts.find((row) => oilGrade(oilGradeText(byId.get(row.itemId))) === grade) || receipts[0];
+  const fromStock = () => {
+    const priced = oils.filter((row) => Number(row.costPrice) > 0);
+    return (
+      priced.find((row) => oilGrade(oilGradeText(row)) === grade) ||
+      priced.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0] ||
+      null
+    );
+  };
+  const item = picked ? byId.get(picked.itemId) : fromStock();
+  if (!item || !(Number(item.costPrice) > 0 || (picked && Number(picked.costPrice) > 0))) return null;
+  const costPrice = roundMoney(picked ? picked.costPrice : item.costPrice);
+  const sellPrice = Number(item.sellPrice) > 0 ? roundMoney(item.sellPrice) : suggestPrice(costPrice, "engine_oil").sell;
+  return {
+    costPrice,
+    sellPrice,
+    supplier: item.supplier || (picked && picked.supplier) || "",
+    brand: item.brand || "",
+  };
+}
+
+/**
+ * Book a drum that is already in use before its supplier invoice arrives.
+ * A different supplier gets its own stock line. Cost and sell are copied from the last
+ * oil purchase; the supplier name stays blank until that invoice is added.
+ * A later receipt of the same litres updates the cost and does not add the drum again.
+ */
+function addBulkOilOpening(items, movements, spec, now) {
+  const grade = oilGrade(spec?.grade) || "";
+  const litres = roundQty(spec?.litres);
+  if (!grade || !(litres >= 20)) return null;
+  const awaiting = oilsForGrade(items, grade).filter((row) => blankSupplier(row.supplier));
+  if (awaiting.length > 1) return null;
+  const existing = awaiting[0] || null;
+  if (existing) {
+    const booked = (movements || []).some(
+      (row) =>
+        row.itemId === existing.id &&
+        (Number(row.qtyDelta) >= 100 || /before supplier invoice/i.test(row.note || ""))
+    );
+    if (booked) return null;
+  }
+  let item = existing;
+  let created = false;
+  const prior = lastOilPurchase(items, movements, grade);
+  if (!item) {
+    created = true;
+    item = normalizeItem({
+      id: cleanText(spec?.id, 80),
+      category: "engine_oil",
+      name: cleanText(spec?.name, 160) || `Engine oil ${grade}`,
+      partNumber: grade,
+      supplier: "",
+      qtyOnHand: 0,
+      costPrice: prior?.costPrice || 0,
+      sellPrice: prior?.sellPrice || 0,
+      notes: "Supplier invoice not in yet",
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (!item.id) return null;
+    items.push(item);
+  } else if (!(Number(item.costPrice) > 0) && prior) {
+    item.costPrice = prior.costPrice;
+    if (!(Number(item.sellPrice) > 0)) item.sellPrice = prior.sellPrice;
+  }
+  item.qtyOnHand = roundQty(item.qtyOnHand + litres);
+  item.updatedAt = now;
+  const movement = {
+    id: cleanText(spec?.movementId, 80),
+    itemId: item.id,
+    qtyDelta: litres,
+    qtyAfter: item.qtyOnHand,
+    costPrice: item.costPrice,
+    supplier: item.supplier || "",
+    invoiceNo: "",
+    supplierInvoiceId: "",
+    candidateId: "",
+    note: `${litres} L received before supplier invoice`,
+    createdAt: now,
+  };
+  movements.push(movement);
+  return { item, movement, created };
+}
+
+/** The supplier invoice for a drum already on the shelf: save the cost, keep the litres. */
+function settleAwaitingOilInvoice(item, movements, input, now) {
+  const invoiceNo = cleanText(input?.invoiceNo, 80);
+  const supplierInvoiceId = cleanText(input?.supplierInvoiceId, 80);
+  if (!item || (!invoiceNo && !supplierInvoiceId)) return null;
+  const litres = roundQty(input?.qty);
+  const movement = (movements || []).find(
+    (row) =>
+      row.itemId === item.id &&
+      !String(row.invoiceNo || "").trim() &&
+      !String(row.supplierInvoiceId || "").trim() &&
+      /before supplier invoice/i.test(row.note || "") &&
+      Math.abs(roundQty(row.qtyDelta) - litres) < 0.05
+  );
+  if (!movement) return null;
+  if (Number(input?.costPrice) > 0) item.costPrice = roundMoney(input.costPrice);
+  if (input?.sellPrice != null && input.sellPrice !== "" && !(Number(item.sellPrice) > 0)) {
+    item.sellPrice = roundMoney(input.sellPrice);
+  }
+  if (input?.supplier) item.supplier = keepRicherSupplier(item.supplier, cleanText(input.supplier, 120));
+  if (!item.partNumber && input?.partNumber) item.partNumber = cleanText(input.partNumber, 80);
+  item.updatedAt = now;
+  movement.invoiceNo = invoiceNo;
+  movement.supplierInvoiceId = supplierInvoiceId;
+  movement.candidateId = cleanText(input?.candidateId, 80);
+  movement.costPrice = item.costPrice;
+  movement.supplier = item.supplier || "";
+  return movement;
+}
+
 function findMatch(items, input) {
   const category = String(input?.category || "");
-  if (category === "battery" || (category !== "engine_oil" && looksLikeBattery(input, items))) {
+  const text = `${input?.name || ""} ${input?.partNumber || ""} ${input?.rawLineText || ""}`;
+  if (category === "engine_oil" || oilGrade(text)) {
+    const byGrade = matchEngineOil(items, text, input?.supplier);
+    if (byGrade) return byGrade;
+    if (category === "engine_oil") return findMatchExact(items, input);
+  }
+  if (category === "battery" || looksLikeBattery(input, items)) {
     return findBatteryMatch(items, input);
   }
   return findMatchExact(items, input);
@@ -601,17 +839,18 @@ function searchItems(items, query, category) {
 }
 
 function applyReceive(items, movements, input, now) {
-  const guessed = guessCategory(`${input?.name || ""} ${input?.partNumber || ""} ${input?.notes || ""}`);
+  const source = expandOilDrumPurchase(input);
+  const guessed = guessCategory(`${source?.name || ""} ${source?.partNumber || ""} ${source?.notes || ""}`);
   const draft = normalizeItem({
-    ...input,
-    category: input?.category || guessed,
+    ...source,
+    category: source?.category || guessed,
     qtyOnHand: 0,
   });
   assertItem(draft);
-  const qty = roundQty(input?.qty);
+  const qty = roundQty(source?.qty);
   if (!(qty > 0)) throw stockError("Enter a quantity greater than 0.");
-  const candidateId = cleanText(input?.candidateId, 80);
-  const priorReceipt = liveInvoiceReceipt(items, movements, input);
+  const candidateId = cleanText(source?.candidateId, 80);
+  const priorReceipt = liveInvoiceReceipt(items, movements, source);
   if (priorReceipt) {
     return {
       item: priorReceipt.item,
@@ -620,7 +859,13 @@ function applyReceive(items, movements, input, now) {
       movement: priorReceipt.movement,
     };
   }
-  let item = findMatch(items, { ...draft, rawLineText: input?.rawLineText });
+  let item = findMatch(items, { ...draft, rawLineText: source?.rawLineText });
+  if (item) {
+    const settled = settleAwaitingOilInvoice(item, movements, source, now);
+    if (settled) {
+      return { item, created: false, already: true, settled: true, movement: settled };
+    }
+  }
   let created = false;
   if (!item) {
     created = true;
@@ -674,6 +919,9 @@ function liveInvoiceReceipt(items, movements, input) {
     const nameOk = (itemName) =>
       !name || itemName === name || (Boolean(part) && !nameMustMatch(item.category));
     if (candidateId && String(movement.candidateId || "") === candidateId) {
+      const itemGrade = oilGrade(oilGradeText(item));
+      const lineGrade = oilGrade(`${input?.name || ""} ${input?.partNumber || ""} ${input?.rawLineText || ""}`);
+      if (itemGrade && itemGrade === lineGrade) return { item, movement };
       const itemPart = partKey(item.partNumber);
       const samePart = !part || itemPart === part;
       if (samePart && nameOk(nameKey(item.name))) return { item, movement };
@@ -700,6 +948,7 @@ function stockedCandidateIdSet(candidates, items, movements) {
       part: partKey(item.partNumber),
       name: nameKey(item.name),
       category: item.category,
+      grade: oilGrade(oilGradeText(item)),
     });
   }
   const ids = new Set();
@@ -707,13 +956,18 @@ function stockedCandidateIdSet(candidates, items, movements) {
     const invoiceId = String(row.supplierInvoiceId || "").trim();
     const part = partKey(row.partNumberCandidate);
     const name = nameKey(row.descriptionCandidate);
+    const lineGrade = oilGrade(
+      `${row.descriptionCandidate || ""} ${row.partNumberCandidate || ""} ${row.rawLineText || ""}`
+    );
     const hit = receipts.some((receipt) => {
+      const sameOil =
+        Boolean(lineGrade) && receipt.grade === lineGrade && receipt.candidateId && receipt.candidateId === row.id;
       const samePart =
         Boolean(part) &&
         receipt.part === part &&
         (receipt.name === name || !nameMustMatch(receipt.category));
       const sameBlankPart = !part && !receipt.part && Boolean(name) && receipt.name === name;
-      if (!samePart && !sameBlankPart) return false;
+      if (!samePart && !sameBlankPart && !sameOil) return false;
       if (receipt.candidateId && receipt.candidateId === row.id) return true;
       return Boolean(receipt.invoiceId) && receipt.invoiceId === invoiceId;
     });
@@ -928,6 +1182,10 @@ module.exports = {
   setTyreSettings,
   tyreSellPrice,
   guessCategory,
+  oilGrade,
+  matchEngineOil,
+  oilFillQty,
+  addBulkOilOpening,
   normalizeItem,
   planMazzini225Merge,
   planSamePartMerge,
