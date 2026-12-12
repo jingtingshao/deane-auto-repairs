@@ -295,6 +295,44 @@ assert.strictEqual(
   null
 );
 assert.strictEqual(drumItems[0].qtyOnHand, 205);
+drumItems[0].supplier = "BNT";
+assert.strictEqual(
+  inventory.addBulkOilOpening(
+    drumItems,
+    drumMoves,
+    { id: "after-bnt", movementId: "open-after-bnt", grade: "5W-30", litres: 205 },
+    "2026-12-13T01:00:00.000Z"
+  ),
+  null
+);
+assert.strictEqual(drumItems.length, 1);
+
+const extraDrum = {
+  id: "drum-again",
+  category: "engine_oil",
+  name: "Engine oil 5W-30",
+  partNumber: "5W-30",
+  unit: "litre",
+  qtyOnHand: 205,
+  costPrice: drumItems[0].costPrice,
+  sellPrice: drumItems[0].sellPrice,
+  supplier: "",
+};
+drumItems.push(extraDrum);
+drumMoves.push({
+  id: "open-dup",
+  itemId: "drum-again",
+  qtyDelta: 205,
+  note: "205 L received before supplier invoice",
+  createdAt: "2026-12-13T02:00:00.000Z",
+});
+const removed = inventory.collapseDuplicateOilOpenings(drumItems, drumMoves);
+assert.deepStrictEqual(removed, [{ id: "drum-again", keeperId: "drum-5w30" }]);
+assert.strictEqual(drumItems.length, 1);
+assert.strictEqual(drumItems[0].id, "drum-5w30");
+assert.strictEqual(drumItems[0].supplier, "BNT");
+assert.strictEqual(drumMoves.some((row) => row.itemId === "drum-again"), false);
+drumItems[0].supplier = "";
 
 const settled = inventory.applyReceive(
   drumItems,

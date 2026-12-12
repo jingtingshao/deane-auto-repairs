@@ -1687,6 +1687,7 @@ function alignStoredInvoiceStock() {
 function record5w30ReceivedBeforeInvoice() {
   const items = readInventoryItems();
   const movements = readInventoryMovements();
+  const removed = inventoryLib.collapseDuplicateOilOpenings(items, movements);
   const added = inventoryLib.addBulkOilOpening(
     items,
     movements,
@@ -1699,10 +1700,30 @@ function record5w30ReceivedBeforeInvoice() {
     },
     nowIso()
   );
-  if (!added) return;
+  if (!removed.length && !added) return;
+  if (removed.length) {
+    const jobs = readJobs();
+    const docs = readBilling();
+    let jobsChanged = false;
+    let billingChanged = false;
+    for (const row of removed) {
+      const dropIds = new Set([row.id]);
+      for (const job of jobs) {
+        if (retargetStockId(job.parts, "stockItemId", dropIds, row.keeperId)) jobsChanged = true;
+      }
+      for (const doc of docs) {
+        if (retargetStockId(doc.lines, "stockItemId", dropIds, row.keeperId)) billingChanged = true;
+      }
+    }
+    if (jobsChanged) writeJobs(jobs);
+    if (billingChanged) writeBilling(docs);
+    console.log(`Removed ${removed.length} duplicate 5W-30 opening${removed.length === 1 ? "" : "s"}.`);
+  }
   writeInventoryItems(items);
   writeInventoryMovements(movements);
-  console.log(`Booked ${added.movement.qtyDelta} L of ${added.item.name} before the supplier invoice.`);
+  if (added) {
+    console.log(`Booked ${added.movement.qtyDelta} L of ${added.item.name} before the supplier invoice.`);
+  }
 }
 
 function unlinkJobFromBilling(jobId) {

@@ -628,6 +628,53 @@ function lastOilPurchase(items, movements, grade) {
   };
 }
 
+function oilOpeningMovement(row) {
+  return /before supplier invoice/i.test(row?.note || "") && Number(row?.qtyDelta) >= 20;
+}
+
+/** This grade was already booked before its supplier invoice, even if the supplier was filled in later. */
+function gradeHasOilOpening(items, movements, grade) {
+  const ids = new Set(oilsForGrade(items, grade).map((row) => row.id));
+  return (movements || []).some((row) => ids.has(row.itemId) && oilOpeningMovement(row));
+}
+
+/**
+ * Two server starts can each add a 205L drum when the first line's supplier is filled in
+ * between them. Keep the earliest opening and drop a later line that was never used.
+ */
+function collapseDuplicateOilOpenings(items, movements) {
+  const groups = new Map();
+  for (const movement of movements || []) {
+    if (!oilOpeningMovement(movement)) continue;
+    const item = (items || []).find((row) => row.id === movement.itemId);
+    if (!item) continue;
+    const grade = oilGrade(oilGradeText(item));
+    if (!grade) continue;
+    if (!groups.has(grade)) groups.set(grade, []);
+    const list = groups.get(grade);
+    if (!list.some((entry) => entry.item.id === item.id)) list.push({ item, movement });
+  }
+  const removed = [];
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => String(a.movement.createdAt || "").localeCompare(String(b.movement.createdAt || "")));
+    const keeper = list[0].item;
+    for (const extra of list.slice(1)) {
+      const used = (movements || []).some(
+        (row) => row.itemId === extra.item.id && !oilOpeningMovement(row)
+      );
+      if (used) continue;
+      const index = items.indexOf(extra.item);
+      if (index >= 0) items.splice(index, 1);
+      for (let i = movements.length - 1; i >= 0; i -= 1) {
+        if (movements[i].itemId === extra.item.id) movements.splice(i, 1);
+      }
+      removed.push({ id: extra.item.id, keeperId: keeper.id });
+    }
+  }
+  return removed;
+}
+
 /**
  * Book a drum that is already in use before its supplier invoice arrives.
  * A different supplier gets its own stock line. Cost and sell are copied from the last
@@ -638,17 +685,10 @@ function addBulkOilOpening(items, movements, spec, now) {
   const grade = oilGrade(spec?.grade) || "";
   const litres = roundQty(spec?.litres);
   if (!grade || !(litres >= 20)) return null;
+  if (gradeHasOilOpening(items, movements, grade)) return null;
   const awaiting = oilsForGrade(items, grade).filter((row) => blankSupplier(row.supplier));
   if (awaiting.length > 1) return null;
   const existing = awaiting[0] || null;
-  if (existing) {
-    const booked = (movements || []).some(
-      (row) =>
-        row.itemId === existing.id &&
-        (Number(row.qtyDelta) >= 100 || /before supplier invoice/i.test(row.note || ""))
-    );
-    if (booked) return null;
-  }
   let item = existing;
   let created = false;
   const prior = lastOilPurchase(items, movements, grade);
@@ -1186,6 +1226,7 @@ module.exports = {
   matchEngineOil,
   oilFillQty,
   addBulkOilOpening,
+  collapseDuplicateOilOpenings,
   normalizeItem,
   planMazzini225Merge,
   planSamePartMerge,
