@@ -291,9 +291,49 @@
     );
   }
 
+  function oilGrade(text) {
+    const match = String(text || "").match(/(\d{1,2})\s*w\s*[- ]?\s*(\d{2})\b/i);
+    if (!match) return "";
+    return `${Number(match[1])}W-${match[2]}`;
+  }
+
+  function oilDrumLitres(text) {
+    if (!oilGrade(text)) return 0;
+    const pack = String(text || "").match(/(\d{2,3}(?:\.\d+)?)\s*(?:l|litres?|ltr)\b/i);
+    const litres = pack ? Number(pack[1]) : 0;
+    return litres >= 20 ? litres : 0;
+  }
+
+  function matchEngineOilStock(input) {
+    const grade = oilGrade(`${input?.name || ""} ${input?.partNumber || ""} ${input?.rawLineText || ""}`);
+    if (!grade) return null;
+    const hits = items.filter((row) => {
+      if (row.category !== "engine_oil" && row.unit !== "litre") return false;
+      return oilGrade(`${row.name || ""} ${row.partNumber || ""} ${row.notes || ""}`) === grade;
+    });
+    const wanted = supplierKey(input?.supplier);
+    if (wanted) {
+      const supplied = hits.filter((row) => {
+        const key = supplierKey(row.supplier);
+        return Boolean(key) && key === wanted;
+      });
+      if (supplied.length === 1) return supplied[0];
+      if (supplied.length > 1) return null;
+      const awaiting = hits.filter((row) => !supplierKey(row.supplier));
+      return awaiting.length === 1 ? awaiting[0] : null;
+    }
+    return hits.length === 1 ? hits[0] : null;
+  }
+
   function findStockMatch(input) {
     const category = String(input?.category || "");
-    if (category === "battery" || (category !== "engine_oil" && looksLikeBattery(input))) {
+    const text = `${input?.name || ""} ${input?.partNumber || ""} ${input?.rawLineText || ""}`;
+    if (category === "engine_oil" || oilGrade(text)) {
+      const byGrade = matchEngineOilStock(input);
+      if (byGrade) return byGrade;
+      if (category === "engine_oil") return findExactStockMatch(input);
+    }
+    if (category === "battery" || looksLikeBattery(input)) {
       return findBatteryStockMatch(input);
     }
     return findExactStockMatch(input);
@@ -1013,6 +1053,11 @@
     receiveForm.elements.supplier.value = prefill.supplier || "";
     receiveForm.elements.fitment.value = prefill.fitment || "";
     receiveForm.elements.qty.value = prefill.qty != null ? String(prefill.qty) : "1";
+    const packLitres = oilDrumLitres(`${name} ${prefill.partNumber || ""} ${prefill.rawLineText || ""}`);
+    const typedQty = Number(receiveForm.elements.qty.value) || 0;
+    if (packLitres && typedQty > 0 && typedQty <= 10) {
+      receiveForm.elements.qty.value = String(Math.round(typedQty * packLitres * 1000) / 1000);
+    }
     receiveForm.elements.costPrice.value = prefill.costPrice != null ? String(prefill.costPrice) : "";
     setReceiveSplit(prefill.tyrePrice, prefill.stewardshipFee);
     receiveForm.elements.candidateId.value = prefill.candidateId || "";
@@ -1249,7 +1294,9 @@
       if (!document.getElementById("stock-section")?.hidden) await show();
       if (body.candidateId) window.DeaneSupplierInvoices?.markLineStocked?.(body.candidateId);
       flash(
-        result.already
+        result.settled
+          ? `${result.item?.name || "That oil"} was already on the shelf. The invoice cost is saved and the litres stay as they are.`
+          : result.already
           ? "That invoice line is already in stock."
           : result.created
             ? fee > 0

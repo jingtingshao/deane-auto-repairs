@@ -67,7 +67,11 @@ const oilSpelling = inventory.findMatch(items, {
   partNumber: "",
   supplier: "Penrite",
 });
-assert.strictEqual(oilSpelling, null);
+assert.strictEqual(oilSpelling && oilSpelling.id, "oil-5w30");
+assert.strictEqual(inventory.matchEngineOil(items, "Magnatec 5W-30 6.9L").id, "oil-5w30");
+assert.strictEqual(inventory.oilFillQty({ description: "5W-30 6.9L", qty: 1, unitPriceIncl: 0 }), 6.9);
+assert.strictEqual(inventory.oilFillQty({ description: "5W-30 6.9L", qty: 1, unitPriceIncl: 12 }), 1);
+assert.strictEqual(inventory.oilFillQty({ description: "Engine oil 5W-30", qty: 4.2, unitPriceIncl: 0 }), 4.2);
 
 const sameOil = inventory.findMatch(items, {
   category: "engine_oil",
@@ -264,5 +268,176 @@ assert.strictEqual(added.stockIssuedQty, 1);
 assert.strictEqual(followed.parts.some((part) => part.id === "labour"), true);
 const same = jobs.planShelfAlignment({ "bat-2134": 1 }, { "bat-2134": 1 });
 assert.deepStrictEqual(same, []);
+
+const drumItems = [];
+const drumMoves = [];
+const opened = inventory.addBulkOilOpening(
+  drumItems,
+  drumMoves,
+  {
+    id: "drum-5w30",
+    movementId: "open-5w30",
+    grade: "5W-30",
+    litres: 205,
+    name: "Engine oil 5W-30",
+  },
+  "2026-12-12T00:00:00.000Z"
+);
+assert.strictEqual(opened.created, true);
+assert.strictEqual(drumItems[0].qtyOnHand, 205);
+assert.strictEqual(
+  inventory.addBulkOilOpening(
+    drumItems,
+    drumMoves,
+    { id: "again", movementId: "open-again", grade: "5W-30", litres: 205 },
+    "2026-12-13T00:00:00.000Z"
+  ),
+  null
+);
+assert.strictEqual(drumItems[0].qtyOnHand, 205);
+
+const settled = inventory.applyReceive(
+  drumItems,
+  drumMoves,
+  {
+    id: "inv-line",
+    movementId: "inv-move",
+    category: "engine_oil",
+    name: "MAGNATEC 5W-30 205L",
+    qty: 1,
+    costPrice: 820,
+    sellPrice: 8,
+    supplier: "Repco",
+    invoiceNo: "INV-OIL",
+    supplierInvoiceId: "sup-oil",
+    candidateId: "cand-oil",
+    rawLineText: "MAGNATEC 5W-30 205L 1 820.00",
+  },
+  "2027-01-12T00:00:00.000Z"
+);
+assert.strictEqual(settled.settled, true);
+assert.strictEqual(drumItems[0].qtyOnHand, 205);
+assert.strictEqual(drumItems[0].costPrice, 4);
+assert.strictEqual(drumMoves.length, 1);
+assert.strictEqual(drumMoves[0].invoiceNo, "INV-OIL");
+
+const repeat = inventory.applyReceive(
+  drumItems,
+  drumMoves,
+  {
+    id: "inv-line-2",
+    movementId: "inv-move-2",
+    name: "MAGNATEC 5W-30 205L",
+    qty: 1,
+    costPrice: 820,
+    invoiceNo: "INV-OIL",
+    supplierInvoiceId: "sup-oil",
+    candidateId: "cand-oil",
+    rawLineText: "MAGNATEC 5W-30 205L",
+  },
+  "2027-01-13T00:00:00.000Z"
+);
+assert.strictEqual(repeat.already, true);
+assert.notStrictEqual(repeat.settled, true);
+assert.strictEqual(drumItems[0].qtyOnHand, 205);
+assert.strictEqual(drumMoves.length, 1);
+
+const bothGrades = [
+  { ...oil, id: "oil-5w", name: "Engine oil 5W-30" },
+  { ...oil, id: "oil-10w", name: "Engine oil 10W-40", partNumber: "10W-40" },
+];
+assert.strictEqual(inventory.matchEngineOil(bothGrades, "机油 5W-30 4.5L").id, "oil-5w");
+assert.strictEqual(
+  inventory.matchEngineOil(
+    [
+      { ...oil, id: "a", name: "Engine oil 5W-30" },
+      { ...oil, id: "b", name: "Magnatec 5W-30" },
+    ],
+    "5W-30"
+  ),
+  null
+);
+
+const pricedShelf = [
+  {
+    id: "oil-10w",
+    category: "engine_oil",
+    name: "Engine oil 10W-40",
+    partNumber: "10W-40",
+    unit: "litre",
+    qtyOnHand: 40,
+    costPrice: 6.5,
+    sellPrice: 11,
+    supplier: "Repco",
+    brand: "Castrol",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+  },
+];
+const pricedMoves = [
+  {
+    id: "buy-10w",
+    itemId: "oil-10w",
+    qtyDelta: 60,
+    costPrice: 6.5,
+    supplier: "Repco",
+    createdAt: "2026-11-01T00:00:00.000Z",
+  },
+];
+const copied = inventory.addBulkOilOpening(
+  pricedShelf,
+  pricedMoves,
+  {
+    id: "new-5w",
+    movementId: "open-priced",
+    grade: "5W-30",
+    litres: 205,
+    name: "Engine oil 5W-30",
+  },
+  "2026-12-12T00:00:00.000Z"
+);
+assert.strictEqual(copied.created, true);
+assert.strictEqual(copied.item.costPrice, 6.5);
+assert.strictEqual(copied.item.sellPrice, 11);
+assert.strictEqual(copied.item.supplier, "");
+assert.strictEqual(pricedShelf[0].qtyOnHand, 40);
+assert.strictEqual(pricedMoves[pricedMoves.length - 1].costPrice, 6.5);
+
+const kept = [
+  {
+    id: "have-5w",
+    category: "engine_oil",
+    name: "Engine oil 5W-30",
+    partNumber: "5W-30",
+    unit: "litre",
+    qtyOnHand: 10,
+    costPrice: 7.25,
+    sellPrice: 12.5,
+    supplier: "Penrite",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  },
+];
+const topped = inventory.addBulkOilOpening(
+  kept,
+  [],
+  { id: "new-supplier-5w", movementId: "top-up", grade: "5W-30", litres: 205, name: "Engine oil 5W-30" },
+  "2026-12-12T00:00:00.000Z"
+);
+assert.strictEqual(topped.created, true);
+assert.strictEqual(kept.length, 2);
+assert.strictEqual(kept[0].qtyOnHand, 10);
+assert.strictEqual(kept[0].supplier, "Penrite");
+assert.strictEqual(kept[1].qtyOnHand, 205);
+assert.strictEqual(kept[1].costPrice, 7.25);
+assert.strictEqual(kept[1].sellPrice, 12.5);
+assert.strictEqual(kept[1].supplier, "");
+assert.strictEqual(
+  inventory.findMatch(kept, { category: "engine_oil", name: "5W-30", supplier: "Penrite" }).id,
+  "have-5w"
+);
+assert.strictEqual(
+  inventory.findMatch(kept, { category: "engine_oil", name: "5W-30 205L", supplier: "New Oil Co", rawLineText: "5W-30 205L" }).id,
+  "new-supplier-5w"
+);
+assert.strictEqual(inventory.matchEngineOil(kept, "5W-30 4.5L").id, "new-supplier-5w");
 
 console.log("stock match ok");
