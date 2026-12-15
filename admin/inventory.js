@@ -196,7 +196,12 @@
     if (!t) return "Enter the tyre cost to see the sell price.";
     const chosen = Number(sell);
     const own = Number.isFinite(chosen) && Math.abs(chosen - t.sell) >= 0.005 ? ` This sell price is ${money(chosen)} ex GST, ${money(inclPrice(chosen))} incl.` : "";
-    return `Same as the website: tyre ${money(t.tyre)} × 1.15 × (1 + ${t.pct}%) + Tyrewise ${money(t.fee)} × 1.15 + fitting ${money(t.fitting)} = ${money(t.fitted)} fitted. Less fitting, the tyre sells at ${money(t.incl)} incl GST (${money(t.sell)} ex).${own}`;
+    const listed = items.find((row) => row.id === editingId);
+    const web = Number(listed?.websiteTyre?.fitted) || 0;
+    const onSite = web
+      ? ` Invoices charge the website price, ${money(web)} fitted (tyre + Tyrewise + fitting).`
+      : "";
+    return `Same as the website: tyre ${money(t.tyre)} × 1.15 × (1 + ${t.pct}%) + Tyrewise ${money(t.fee)} × 1.15 + fitting ${money(t.fitting)} = ${money(t.fitted)} fitted. Less fitting, the tyre sells at ${money(t.incl)} incl GST (${money(t.sell)} ex).${own}${onSite}`;
   }
 
   function partKey(value) {
@@ -696,7 +701,7 @@
               <td>${Admin.escapeHtml(item.supplier || "—")}</td>
               <td>${Admin.escapeHtml(formatQty(item.qtyOnHand, item.unit))}</td>
               <td>${costCell(item, unit)}</td>
-              <td><strong>${money(item.sellPrice)}${unit}</strong><div class="muted small">${money(inclPrice(item.sellPrice))} incl</div></td>
+              <td><strong>${money(item.sellPrice)}${unit}</strong><div class="muted small">${money(inclPrice(item.sellPrice))} incl</div>${item.websiteTyre?.fitted ? `<div class="muted small">Website ${money(item.websiteTyre.fitted)} fitted</div>` : ""}</td>
               <td>${formatMarkup(item.costPrice, item.sellPrice)}</td>
               <td class="supplier-line-actions">
                 <button type="button" class="ghost" data-history="${Admin.escapeAttr(item.id)}">History</button>
@@ -900,9 +905,13 @@
         const meta = [item.partNumber, item.fitment, item.supplier, formatQty(item.qtyOnHand, item.unit) + " on hand"]
           .filter(Boolean)
           .join(" · ");
+        const websiteFitted = results.id === "billing-stock-results" ? Number(item.websiteTyre?.fitted) || 0 : 0;
+        const sellHtml = websiteFitted
+          ? `<strong>${money(websiteFitted)}</strong><span class="muted small">fitted, same as website</span>`
+          : `<strong>${money(item.sellPrice)}${unit}</strong><span class="muted small">${price.flatIncl ? `${money(inclPrice(item.sellPrice))} incl` : price.markupMin === price.markupMax ? `${price.markupMin}% markup` : `suggested ${money(price.sellMin)}–${money(price.sellMax)} ex GST`}</span>`;
         return `<button type="button" class="stock-result" data-pick="${index}">
           <span><strong>${Admin.escapeHtml(item.name)}</strong><span class="muted small">${Admin.escapeHtml(meta)}</span></span>
-          <span class="stock-sell"><strong>${money(item.sellPrice)}${unit}</strong><span class="muted small">${price.flatIncl ? `${money(inclPrice(item.sellPrice))} incl` : price.markupMin === price.markupMax ? `${price.markupMin}% markup` : `suggested ${money(price.sellMin)}–${money(price.sellMax)} ex GST`}</span></span>
+          <span class="stock-sell">${sellHtml}</span>
         </button>`;
       })
       .join("");

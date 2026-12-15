@@ -61,7 +61,9 @@ function capitalizeLineDescription(value) {
 const LABOUR_DEFAULT_EXCL = 100;
 const labourDefaultedIds = new Set();
 const TYRE_STEWARDSHIP_EXCL = 6.65;
+const TYRE_FITTING_DESC = "Tyre fitting and balance";
 const tyreFeeLineIds = new Map();
+const tyreFitLineIds = new Map();
 
 function isPlainLabourDescription(value) {
   return /^labou?r$/i.test(String(value || "").trim());
@@ -1077,6 +1079,7 @@ function fillForm(doc) {
 
   lineRows = (doc.lines || []).map((line) => newLine(line));
   if (!lineRows.length) lineRows = [newLine()];
+  linkTyreCompanionLines();
   renderLines();
   renderQuickAdds();
   const wofInput = document.getElementById("billing-wof-expiry");
@@ -1207,6 +1210,25 @@ function lineLooksLikeTyreSize(description) {
 
 function isStewardshipFeeLine(line) {
   return /^tyre stewardship fee$/i.test(String(line?.description || "").trim());
+}
+
+function isFittingLine(line) {
+  return /^tyre fitting and balance$/i.test(String(line?.description || "").trim());
+}
+
+/** Pair a saved tyre line with the fee and fitting lines written under it. */
+function linkTyreCompanionLines() {
+  tyreFeeLineIds.clear();
+  tyreFitLineIds.clear();
+  for (let i = 0; i < lineRows.length; i += 1) {
+    const line = lineRows[i];
+    if (!lineLooksLikeTyreSize(line.description)) continue;
+    const next = lineRows[i + 1];
+    const after = lineRows[i + 2];
+    if (next && isStewardshipFeeLine(next)) tyreFeeLineIds.set(line.id, next.id);
+    const fit = [next, after].find((row) => row && isFittingLine(row));
+    if (fit) tyreFitLineIds.set(line.id, fit.id);
+  }
 }
 
 function tyreStewardshipFeeDraft(qty = 1) {
@@ -1441,6 +1463,7 @@ function renderLines() {
       } else if (field === "qty") {
         line.qty = Number(input.value) || 0;
         syncTyreFeeQty(line);
+        syncTyreFitQty(line);
       } else {
         line[field] = input.value;
         if (field === "description") applyLabourDefault(line, row);
@@ -1481,9 +1504,14 @@ function renderLines() {
       const line = lineRows[index];
       const removeIds = new Set(line?.id ? [line.id] : []);
       const fee = line ? pairedFeeLine(line) : null;
+      const fit = line && lineLooksLikeTyreSize(line.description) ? pairedFitLine(line) : null;
       if (fee?.id) removeIds.add(fee.id);
+      if (fit?.id) removeIds.add(fit.id);
       for (const [tyreId, id] of tyreFeeLineIds) {
         if (tyreId === line?.id || id === line?.id || id === fee?.id) tyreFeeLineIds.delete(tyreId);
+      }
+      for (const [tyreId, id] of tyreFitLineIds) {
+        if (tyreId === line?.id || id === line?.id || id === fit?.id) tyreFitLineIds.delete(tyreId);
       }
       lineRows = lineRows.filter((row) => !removeIds.has(row.id));
       if (!lineRows.length) lineRows = [newLine()];
@@ -2115,6 +2143,15 @@ function updateActionButtons() {
   }
   deleteBtn.hidden = doc.status !== "draft" && !unsaved;
   addLineBtn.hidden = !linesEditable;
+  const tyreSearchLabel = document.getElementById("billing-tyre-search-label");
+  if (tyreSearchLabel) tyreSearchLabel.hidden = !linesEditable;
+  if (!linesEditable) {
+    const tyreResults = document.getElementById("billing-tyre-results");
+    if (tyreResults) {
+      tyreResults.hidden = true;
+      tyreResults.innerHTML = "";
+    }
+  }
   setDiscountFieldsEditable(linesEditable);
 }
 
@@ -2508,15 +2545,33 @@ function pairedFeeLine(tyreLine) {
   return null;
 }
 
-function syncTyreFeeQty(tyreLine) {
-  const fee = pairedFeeLine(tyreLine);
-  if (!fee) return;
-  fee.qty = tyreLine.qty;
-  const index = lineRows.indexOf(fee);
-  const feeQty = billingLinesEl?.querySelector(`tr[data-index="${index}"] [data-field="qty"]`);
-  if (feeQty) feeQty.value = String(fee.qty);
+function syncCompanionQty(tyreLine, companion) {
+  if (!companion) return;
+  companion.qty = tyreLine.qty;
+  const index = lineRows.indexOf(companion);
+  const qtyInput = billingLinesEl?.querySelector(`tr[data-index="${index}"] [data-field="qty"]`);
+  if (qtyInput) qtyInput.value = String(companion.qty);
   const totalCell = billingLinesEl?.querySelector(`tr[data-index="${index}"] .total`);
-  if (totalCell) totalCell.textContent = money(lineAmounts(fee).totalIncl);
+  if (totalCell) totalCell.textContent = money(lineAmounts(companion).totalIncl);
+}
+
+function syncTyreFeeQty(tyreLine) {
+  syncCompanionQty(tyreLine, pairedFeeLine(tyreLine));
+}
+
+function pairedFitLine(tyreLine) {
+  const fitId = tyreFitLineIds.get(tyreLine?.id);
+  if (fitId) {
+    const linked = lineRows.find((row) => row.id === fitId);
+    if (linked) return linked;
+    tyreFitLineIds.delete(tyreLine.id);
+  }
+  const index = lineRows.indexOf(tyreLine);
+  return [lineRows[index + 1], lineRows[index + 2]].find((row) => row && isFittingLine(row)) || null;
+}
+
+function syncTyreFitQty(tyreLine) {
+  syncCompanionQty(tyreLine, pairedFitLine(tyreLine));
 }
 
 let serviceStockRows = null;
@@ -2656,9 +2711,71 @@ function addServiceStockLines() {
   scheduleBillAutosave();
 }
 
+function pushBillLine(line) {
+  const last = lineRows[lineRows.length - 1];
+  const replaceBlank = last && !String(last.description || "").trim() && !(Number(last.unitPriceIncl) > 0);
+  if (replaceBlank) lineRows.pop();
+  lineRows.push(line);
+}
+
+/** Tyre, Tyrewise, and fitting lines whose incl-GST amounts add up to the website fitted price. */
+function addTyreAtWebsitePrice({ description, stockItemId = "", invoice, fitted }) {
+  if (!canEditLines(currentBill) || !invoice?.tyre) return;
+  const line = newLine({
+    description,
+    qty: 1,
+    unitPriceIncl: invoice.tyre.unitPriceIncl,
+    gstInclUnit: invoice.tyre.gstInclUnit,
+    stockItemId,
+  });
+  const feeLine = invoice.fee
+    ? newLine({
+        description: "Tyre stewardship fee",
+        qty: 1,
+        unitPriceIncl: invoice.fee.unitPriceIncl,
+        gstInclUnit: invoice.fee.gstInclUnit,
+      })
+    : null;
+  const fitLine = invoice.fitting
+    ? newLine({
+        description: TYRE_FITTING_DESC,
+        qty: 1,
+        unitPriceIncl: invoice.fitting.unitPriceIncl,
+        gstInclUnit: invoice.fitting.gstInclUnit,
+      })
+    : null;
+  pushBillLine(line);
+  if (feeLine) {
+    tyreFeeLineIds.set(line.id, feeLine.id);
+    lineRows.push(feeLine);
+  }
+  if (fitLine) {
+    tyreFitLineIds.set(line.id, fitLine.id);
+    lineRows.push(fitLine);
+  }
+  renderLines();
+  renderTotals();
+  scheduleBillAutosave();
+  const amount = Number(fitted) || Number(invoice.fittedIncl) || 0;
+  if (amount > 0) {
+    Admin.showBillingStatus(
+      `Added at ${money(amount)} fitted — same as the website. That total is the tyre, the Tyrewise fee, and fitting.`
+    );
+  }
+}
+
 function addLineFromStock(item) {
   if (!canEditLines(currentBill)) return;
   const description = [item?.name, item?.partNumber].filter(Boolean).join(" ");
+  if (item?.category === "tyre" && item.websiteTyre?.invoice) {
+    addTyreAtWebsitePrice({
+      description,
+      stockItemId: item.id || "",
+      invoice: item.websiteTyre.invoice,
+      fitted: item.websiteTyre.fitted,
+    });
+    return;
+  }
   const sell = Number(item?.sellPrice) || 0;
   const incl = wholeDollarIncl(sell);
   const split = item?.category === "tyre" ? tyreSaleSplit(sell) : null;
@@ -2677,16 +2794,102 @@ function addLineFromStock(item) {
         gstInclUnit: split.fee.gstInclUnit,
       })
     : null;
-  if (feeLine) tyreFeeLineIds.set(line.id, feeLine.id);
-  const last = lineRows[lineRows.length - 1];
-  const replaceBlank = last && !String(last.description || "").trim() && !(Number(last.unitPriceIncl) > 0);
-  if (replaceBlank) lineRows.pop();
-  lineRows.push(line);
-  if (feeLine) lineRows.push(feeLine);
+  pushBillLine(line);
+  if (feeLine) {
+    tyreFeeLineIds.set(line.id, feeLine.id);
+    lineRows.push(feeLine);
+  }
   renderLines();
   renderTotals();
   scheduleBillAutosave();
 }
+
+const billingTyreSearch = document.getElementById("billing-tyre-search");
+const billingTyreResults = document.getElementById("billing-tyre-results");
+let billingTyreTimer = 0;
+
+function tyreChoiceMeta(row) {
+  const where = row.workshopQty > 0 ? `Workshop ${row.workshopQty}` : row.supplierInStock ? "Supplier has it" : "Order in";
+  return [row.loadSpeed, row.tier, row.special ? "Special" : "", where].filter(Boolean).join(" · ");
+}
+
+function renderTyreSizeChoices(data) {
+  if (!billingTyreResults) return;
+  const sizes = data?.sizes || [];
+  billingTyreResults.hidden = false;
+  if (!sizes.length) {
+    billingTyreResults.innerHTML = `<p class="muted small stock-result-empty">No website price for that size yet.</p>`;
+    return;
+  }
+  billingTyreResults.innerHTML = sizes
+    .slice(0, 12)
+    .map((size) => {
+      const from = size.fromPrice ? ` · from ${money(size.fromPrice)}` : "";
+      return `<button type="button" class="stock-result" data-tyre-size="${Admin.escapeAttr(size.size)}"><span><strong>${Admin.escapeHtml(size.size)}</strong><span class="muted small">${size.count} on the website${from}</span></span></button>`;
+    })
+    .join("");
+  billingTyreResults.querySelectorAll("[data-tyre-size]").forEach((btn) => {
+    btn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      if (billingTyreSearch) billingTyreSearch.value = btn.dataset.tyreSize || "";
+      runBillingTyreSearch();
+    });
+  });
+}
+
+function renderTyreChoices(data) {
+  if (!billingTyreResults) return;
+  const rows = data?.rows || [];
+  if (!rows.length) {
+    renderTyreSizeChoices(data);
+    return;
+  }
+  billingTyreResults.hidden = false;
+  billingTyreResults.innerHTML = rows
+    .slice(0, 12)
+    .map((row, index) => {
+      const name = [row.brand, row.pattern].filter(Boolean).join(" ");
+      return `<button type="button" class="stock-result" data-tyre-pick="${index}">
+        <span><strong>${Admin.escapeHtml(name)}</strong><span class="muted small">${Admin.escapeHtml(tyreChoiceMeta(row))}</span></span>
+        <span class="stock-sell"><strong>${money(row.sellPrice)}</strong><span class="muted small">fitted, same as website</span></span>
+      </button>`;
+    })
+    .join("");
+  billingTyreResults.querySelectorAll("[data-tyre-pick]").forEach((btn) => {
+    btn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      const row = rows[Number(btn.dataset.tyrePick)];
+      if (!row?.invoice) return;
+      const description = [row.size, row.brand, row.pattern, row.loadSpeed].filter(Boolean).join(" ");
+      addTyreAtWebsitePrice({ description, invoice: row.invoice, fitted: row.sellPrice });
+      if (billingTyreSearch) billingTyreSearch.value = "";
+      billingTyreResults.hidden = true;
+      billingTyreResults.innerHTML = "";
+    });
+  });
+}
+
+async function runBillingTyreSearch() {
+  const q = String(billingTyreSearch?.value || "").trim();
+  if (!billingTyreResults) return;
+  if (q.length < 3) {
+    billingTyreResults.hidden = true;
+    billingTyreResults.innerHTML = "";
+    return;
+  }
+  try {
+    renderTyreChoices(await Admin.api(`/api/billing/tyre-prices?size=${encodeURIComponent(q)}`));
+  } catch (err) {
+    billingTyreResults.hidden = false;
+    billingTyreResults.innerHTML = `<p class="muted small stock-result-empty">${Admin.escapeHtml(err.message || "Could not load website tyre prices.")}</p>`;
+  }
+}
+
+billingTyreSearch?.addEventListener("input", () => {
+  clearTimeout(billingTyreTimer);
+  billingTyreTimer = setTimeout(runBillingTyreSearch, 220);
+});
+billingTyreSearch?.addEventListener("search", runBillingTyreSearch);
 
 document.getElementById("billing-service-stock-add")?.addEventListener("click", () => {
   addServiceStockLines();

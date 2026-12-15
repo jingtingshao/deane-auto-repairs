@@ -7923,6 +7923,26 @@ app.delete("/api/reports/:id", requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+app.get("/api/billing/tyre-prices", requireAdmin, (req, res) => {
+  try {
+    const published = readPublishedTyrePrices();
+    if (!published?.brands || !Object.keys(published.brands).length) {
+      return res.status(404).json({ error: "Publish tyre prices first (Admin → Tyre prices)." });
+    }
+    const settings = readTyrePriceState().settings;
+    const stockFor = tyrePricesLib.workshopTyreStock(readInventoryItems());
+    const data = tyrePricesLib.websiteChoices(published, req.query.size, settings, stockFor);
+    data.fittingIncl = settings.fittingIncl;
+    data.rows = (data.rows || []).map((row) => ({
+      ...row,
+      invoice: catalog.fittedInvoiceParts(row.sellPrice, settings),
+    }));
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
 app.get("/api/billing/catalog", requireAdmin, (_req, res) => {
   const presets = catalog.buildPresets();
   res.json({
@@ -9754,20 +9774,22 @@ app.post("/api/jobs/quick-cash", requireAdmin, (req, res) => {
         gstInclUnit: amountIncl > 0 ? amountIncl : 0,
         unitPriceIncl: amountIncl > 0 ? catalog.exclFromIncl(amountIncl) : 0,
       };
-      const lines = normalizeLines([
-        line,
-        ...stockParts.flatMap(({ item, qty }) => {
-          const description = stockLineDescription(item);
-          if (item.category !== "tyre") {
-            return [{ description, qty, ...catalog.stockLinePrice(item.sellPrice), stockItemId: item.id }];
-          }
-          const split = catalog.tyreSaleSplit(item.sellPrice);
-          return [
-            { description, qty, ...split.tyre, stockItemId: item.id },
-            { description: "Tyre stewardship fee", qty, ...split.fee },
-          ];
-        }),
-      ]);
+      const lines = [line];
+      for (const { item, qty } of stockParts) {
+        const description = stockLineDescription(item);
+        if (item.category === "tyre") {
+          appendTyreInvoiceLines(lines, {
+            description,
+            qty,
+            stockItemId: item.id,
+            item,
+            sellExcl: item.sellPrice,
+          });
+        } else {
+          lines.push({ description, qty, ...catalog.stockLinePrice(item.sellPrice), stockItemId: item.id });
+        }
+      }
+      const normalizedQuickCashLines = normalizeLines(lines);
       invoice = {
         id: randomUUID(),
         kind: "invoice",
@@ -9790,7 +9812,7 @@ app.post("/api/jobs/quick-cash", requireAdmin, (req, res) => {
         odometer: "",
         notes: workRequested,
         internalNotes,
-        lines,
+        lines: normalizedQuickCashLines,
         discountIncl: 0,
         discountNote: "",
         acceptToken: "",
@@ -10166,6 +10188,56 @@ function invoiceLineKey(description) {
     .toLowerCase();
 }
 
+/** Website fitted price for a stock tyre, split the same way the invoice should charge it. */
+function websiteInvoiceParts(item) {
+  if (!item || item.category !== "tyre") return null;
+  const published = readPublishedTyrePrices();
+  if (!published) return null;
+  const card = tyrePricesLib.matchPublishedCard(item, published);
+  if (!card?.price) return null;
+  return catalog.fittedInvoiceParts(card.price, readTyrePriceState().settings);
+}
+
+function formulaInvoiceParts(sellExcl) {
+  const split = catalog.tyreSaleSplit(sellExcl);
+  return { tyre: split.tyre, fee: split.fee, fitting: null };
+}
+
+function bumpMatchingLine(lines, description, qty, prices) {
+  if (!prices || !(Number(prices.gstInclUnit) > 0 || Number(prices.unitPriceIncl) > 0)) return;
+  const existing = lines.find((line) => invoiceLineKey(line.description) === invoiceLineKey(description));
+  const same =
+    existing &&
+    Math.abs((Number(existing.gstInclUnit) || 0) - (Number(prices.gstInclUnit) || 0)) < 0.02 &&
+    Math.abs((Number(existing.unitPriceIncl) || 0) - (Number(prices.unitPriceIncl) || 0)) < 0.02;
+  if (same) {
+    existing.qty = (Number(existing.qty) || 0) + qty;
+    return;
+  }
+  lines.push({
+    id: randomUUID(),
+    description,
+    qty,
+    unitPriceIncl: prices.unitPriceIncl,
+    gstInclUnit: prices.gstInclUnit,
+  });
+}
+
+/** Tyre + Tyrewise + fitting. With a website match, the three lines add up to the fitted price. */
+function appendTyreInvoiceLines(lines, { description, qty, stockItemId, item, sellExcl }) {
+  const parts = websiteInvoiceParts(item) || formulaInvoiceParts(sellExcl);
+  const lineQty = Number.isFinite(Number(qty)) && Number(qty) > 0 ? Number(qty) : 1;
+  lines.push({
+    id: randomUUID(),
+    description,
+    qty: lineQty,
+    ...parts.tyre,
+    stockItemId: stockItemId || "",
+  });
+  if (parts.fee) bumpMatchingLine(lines, "Tyre stewardship fee", lineQty, parts.fee);
+  if (parts.fitting) bumpMatchingLine(lines, "Tyre fitting and balance", lineQty, parts.fitting);
+}
+
 function addJobPartsToInvoiceLines(invoice, parts) {
   if (!invoice || invoice.kind !== "invoice" || invoice.status === "void") return 0;
   const lines = Array.isArray(invoice.lines) ? [...invoice.lines] : [];
@@ -10179,25 +10251,13 @@ function addJobPartsToInvoiceLines(invoice, parts) {
     const lineQty = Number.isFinite(qty) && qty > 0 ? qty : 1;
     const stockItem = resolveJobStockItem(readInventoryItems(), part);
     if (stockItem?.category === "tyre") {
-      const split = catalog.tyreSaleSplit(part.sellPrice);
-      lines.push({
-        id: randomUUID(),
+      appendTyreInvoiceLines(lines, {
         description: catalog.capitalizeLineDescription(description),
         qty: lineQty,
-        ...split.tyre,
         stockItemId: stockItem.id,
+        item: stockItem,
+        sellExcl: part.sellPrice,
       });
-      if (!lines.some((line) => invoiceLineKey(line.description) === "tyre stewardship fee")) {
-        lines.push({
-          id: randomUUID(),
-          description: "Tyre stewardship fee",
-          qty: lineQty,
-          ...split.fee,
-        });
-      } else {
-        const feeLine = lines.find((line) => invoiceLineKey(line.description) === "tyre stewardship fee");
-        if (feeLine) feeLine.qty = (Number(feeLine.qty) || 0) + lineQty;
-      }
     } else {
       lines.push({
         id: randomUUID(),
@@ -11234,13 +11294,37 @@ app.get("/api/inventory/suppliers", requireOwnerAdmin, (_req, res) => {
   res.json([...names].sort((a, b) => a.localeCompare(b)));
 });
 
+function presentInventoryItem(row) {
+  const item = inventoryLib.presentItem(row);
+  if (item.category !== "tyre") return item;
+  const published = readPublishedTyrePrices();
+  if (!published) return item;
+  const card = tyrePricesLib.matchPublishedCard(item, published);
+  if (!card?.price) return item;
+  const settings = readTyrePriceState().settings;
+  const invoice = catalog.fittedInvoiceParts(card.price, settings);
+  if (!invoice) return item;
+  return {
+    ...item,
+    websiteTyre: {
+      size: card.size,
+      brand: card.brand,
+      pattern: card.pattern,
+      load: card.load || "",
+      fitted: invoice.fittedIncl,
+      sellExcl: tyrePricesLib.sellExclFromFitted(card.price, settings),
+      invoice,
+    },
+  };
+}
+
 app.get("/api/inventory", requireOwnerAdmin, (req, res) => {
   const items = inventoryLib.searchItems(
     readInventoryItems(),
     req.query.q,
     req.query.category
   );
-  res.json(items.map((row) => inventoryLib.presentItem(row)));
+  res.json(items.map((row) => presentInventoryItem(row)));
 });
 
 /** Stock movements for one part, newest first, with the job / invoice / plate each one belongs to. */
@@ -11788,6 +11872,13 @@ function publishTyrePrices(actor, rows = readTyrePriceRows()) {
   const state = readTyrePriceState();
   const payload = tyrePricesLib.buildPublic(rows, state.settings, state.scrapedOn || todayIso());
   writeJsonArray(TYRE_PRICES_PUBLIC_FILE, [payload]);
+  try {
+    const items = readInventoryItems();
+    const renamed = tyrePricesLib.syncStockSellToWebsite(items, payload, state.settings);
+    if (renamed.length) writeInventoryItems(items);
+  } catch (err) {
+    console.error("Could not align stock tyre sell prices with the website:", err);
+  }
   state.published = {
     at: nowIso(),
     by: actor,
@@ -12398,6 +12489,16 @@ try {
   });
 } catch (err) {
   console.error("Could not reprice stock tyres:", err);
+}
+try {
+  runStockImportOnce("tyre-sell-website-card-2026-12", (items) => {
+    const published = readPublishedTyrePrices();
+    if (!published) return { added: [], updated: [] };
+    const updated = tyrePricesLib.syncStockSellToWebsite(items, published, readTyrePriceState().settings);
+    return { added: [], updated };
+  });
+} catch (err) {
+  console.error("Could not align stock tyres with website prices:", err);
 }
 
 const memorySweep = setInterval(() => {

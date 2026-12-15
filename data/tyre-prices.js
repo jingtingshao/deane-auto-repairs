@@ -577,6 +577,153 @@ function csvCell(value) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+/** Ex GST stock/invoice sell for a published fitted price (fitted minus fitting, fee still inside). */
+function sellExclFromFitted(fittedIncl, settings) {
+  const s = normalizeSettings(settings);
+  const incl = Math.round(Number(fittedIncl) || 0) - s.fittingIncl;
+  if (!(incl > 0)) return 0;
+  const cents = Math.round(incl * 100);
+  return (cents - Math.round((cents * 3) / 23)) / 100;
+}
+
+function compactAlpha(value) {
+  return String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/**
+ * The website card for a stock tyre (size + brand + pattern), or null.
+ * Published `brands` is the same list the public size search shows.
+ */
+function matchPublishedCard(item, published) {
+  if (!item || item.category !== "tyre" || !published) return null;
+  const { parseTyreName } = require("./tyre-suppliers");
+  const text = `${item.name || ""} ${item.partNumber || ""} ${item.fitment || ""} ${item.brand || ""}`;
+  const parsed = parseTyreName(item.name, item.partNumber) || parseTyreName(item.fitment || "");
+  const compactSize = /\b(\d{3})(\d{2})(\d{2})(C?)\b/i.exec(text);
+  const size =
+    parsed?.size ||
+    (compactSize ? `${compactSize[1]}/${compactSize[2]}R${compactSize[3]}${compactSize[4].toUpperCase()}` : "");
+  const key = sizeCmp(size);
+  if (!key) return null;
+  let sizeKey = "";
+  let cards = [];
+  for (const table of [published.brands, published.sizes]) {
+    if (!table) continue;
+    const found = Object.keys(table).find((s) => sizeCmp(s) === key);
+    if (found && table[found]?.length) {
+      sizeKey = found;
+      cards = table[found];
+      break;
+    }
+  }
+  if (!cards.length) return null;
+  const hay = compactAlpha(text);
+  const brand = compactAlpha(item.brand || parsed?.brand || "");
+  const loads = loadSpeedCodes(`${item.name || ""} ${item.fitment || ""}`);
+  const ranked = [];
+  for (const card of cards) {
+    const cardBrand = compactAlpha(card.brand);
+    if (!cardBrand || !hay.includes(cardBrand)) continue;
+    if (brand && brand !== cardBrand) continue;
+    const pattern = compactAlpha(card.pattern);
+    const patternOk =
+      !pattern || hay.includes(pattern) || [...stockTokens(card.pattern)].every((t) => hay.includes(t));
+    if (!patternOk) continue;
+    const cardLoads = loadSpeedCodes(card.load);
+    const loadOk = !loads.size || !cardLoads.size || [...loads].some((c) => cardLoads.has(c));
+    if (!loadOk) continue;
+    ranked.push({
+      card,
+      patternLen: pattern.length,
+      score: (brand && brand === cardBrand ? 5 : 1) + (pattern && hay.includes(pattern) ? 4 : 1) + (cardLoads.size && loads.size ? 2 : 0),
+      price: Number(card.price) || 0,
+    });
+  }
+  if (!ranked.length) {
+    const brandCards = cards.filter((card) => {
+      const cardBrand = compactAlpha(card.brand);
+      return cardBrand && (brand ? brand === cardBrand : hay.includes(cardBrand));
+    });
+    if (brandCards.length && new Set(brandCards.map((c) => compactAlpha(c.brand))).size === 1) {
+      brandCards.sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+      return { ...brandCards[0], size: sizeKey };
+    }
+    return null;
+  }
+  ranked.sort((a, b) => b.patternLen - a.patternLen || b.score - a.score || a.price - b.price);
+  return { ...ranked[0].card, size: sizeKey };
+}
+
+/** Point stock tyre sell prices at the published website price (ex GST, fitting excluded). */
+function syncStockSellToWebsite(items, published, settings) {
+  const updated = [];
+  for (const item of items || []) {
+    if (item?.category !== "tyre") continue;
+    const card = matchPublishedCard(item, published);
+    if (!card) continue;
+    const sell = sellExclFromFitted(card.price, settings);
+    if (!(sell > 0) || Math.abs(sell - Number(item.sellPrice)) < 0.005) continue;
+    item.sellPrice = sell;
+    updated.push(item.partNumber || item.name);
+  }
+  return updated;
+}
+
+function sizeKeyMatches(size, query) {
+  const digits = String(query || "").replace(/\D/g, "");
+  if (digits.length < 3) return false;
+  const noProfile = /^\s*\d{3}\s*R/i.test(String(query));
+  const want = noProfile
+    ? { w: digits.slice(0, 3), p: "", r: digits.slice(3, 5) }
+    : { w: digits.slice(0, 3), p: digits.slice(3, 5), r: digits.slice(5, 7) };
+  const m = /^(\d{3})\/(\d{2})Z?R(\d{2}(?:\.5)?)C?$/.exec(size) || /^(\d{3})()R(\d{2})C?$/.exec(size);
+  return Boolean(m && m[1] === want.w && m[2].startsWith(want.p) && m[3].startsWith(want.r));
+}
+
+/**
+ * Same models and fitted prices as the public website size search.
+ * `stockFor` is workshopTyreStock's matcher.
+ */
+function websiteChoices(published, query, settings, stockFor = () => 0) {
+  const brands = published?.brands || {};
+  const keys = Object.keys(brands);
+  const asked = String(query || "").trim();
+  const exact = normalizeSizeQuery(asked);
+  let key = keys.find((s) => sizeCmp(s) === sizeCmp(exact));
+  if (!key) {
+    const sizes = keys
+      .filter((s) => sizeKeyMatches(s, asked))
+      .map((size) => {
+        const m = /^(\d{3})\/(\d{2})R(\d{2}(?:\.5)?)/.exec(size);
+        const prices = (brands[size] || []).map((c) => Number(c.price)).filter((n) => n > 0);
+        return {
+          size,
+          count: (brands[size] || []).length,
+          fromPrice: prices.length ? Math.min(...prices) : null,
+          rim: m ? Number(m[3]) || 0 : 0,
+          profile: m ? Number(m[2]) || 0 : 0,
+        };
+      })
+      .sort((a, b) => a.rim - b.rim || a.profile - b.profile || a.size.localeCompare(b.size));
+    if (sizes.length !== 1) return { size: asked, rows: [], sizes, updated: published?.updated || "" };
+    key = sizes[0].size;
+  }
+  const rows = (brands[key] || [])
+    .map((card) => ({
+      size: key,
+      brand: card.brand,
+      pattern: card.pattern,
+      loadSpeed: card.load || "",
+      tier: card.tier,
+      special: Boolean(card.special),
+      sellPrice: card.price,
+      supplierInStock: Boolean(card.inStock),
+      workshopQty: stockFor(key, card.brand, card.pattern, card.load),
+    }))
+    .sort((a, b) => (a.sellPrice || 0) - (b.sellPrice || 0) || a.brand.localeCompare(b.brand));
+  return { size: key, rows, sizes: [], updated: published?.updated || "" };
+}
+
 function exportCsv(rows, settings) {
   const header = [
     "Size", "Brand", "Tier", "Pattern", "Load / speed", "Supplier", "SKU", "Category",
@@ -631,4 +778,8 @@ module.exports = {
   diffCosts,
   diffWebsite,
   costChangesCsv,
+  sellExclFromFitted,
+  matchPublishedCard,
+  syncStockSellToWebsite,
+  websiteChoices,
 };

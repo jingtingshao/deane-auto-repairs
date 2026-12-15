@@ -112,6 +112,33 @@ function stockLinePrice(sellExcl) {
 
 const TYRE_STEWARDSHIP_EXCL = 6.65;
 
+function priceFromIncl(incl) {
+  const gstInclUnit = round2(incl);
+  if (!(gstInclUnit > 0)) return { unitPriceIncl: 0, gstInclUnit: 0 };
+  return { unitPriceIncl: exclFromIncl(gstInclUnit), gstInclUnit };
+}
+
+/**
+ * Split a website fitted price into invoice lines that add back up to it:
+ * the tyre, the Tyrewise fee, and fitting & balance.
+ */
+function fittedInvoiceParts(fittedIncl, settings) {
+  const tyrePrices = require("./tyre-prices");
+  const s = tyrePrices.normalizeSettings(settings || {});
+  const fitted = Math.round(Number(fittedIncl) || 0);
+  if (!(fitted > 0)) return null;
+  const fittingIncl = s.fittingIncl > 0 ? round2(s.fittingIncl) : 0;
+  const feeIncl = s.includeTyrewise ? round2(TYRE_STEWARDSHIP_EXCL * (1 + GST_RATE)) : 0;
+  const tyreIncl = round2(fitted - fittingIncl - feeIncl);
+  if (tyreIncl <= 0) return null;
+  return {
+    fittedIncl: fitted,
+    tyre: priceFromIncl(tyreIncl),
+    fee: feeIncl > 0 ? priceFromIncl(feeIncl) : null,
+    fitting: fittingIncl > 0 ? priceFromIncl(fittingIncl) : null,
+  };
+}
+
 /**
  * The stock sell price already includes the Tyrewise fee.
  * Split it into the tyre line and a $6.65 ex GST stewardship line so the invoice total stays the same.
@@ -577,6 +604,7 @@ module.exports = {
   wholeDollarInclFromExcl,
   stockLinePrice,
   TYRE_STEWARDSHIP_EXCL,
+  fittedInvoiceParts,
   tyreSaleSplit,
   lineAmounts,
   lineTotal,
