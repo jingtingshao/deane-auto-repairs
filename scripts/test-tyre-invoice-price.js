@@ -94,6 +94,63 @@ function inclSum(parts) {
   assert.deepStrictEqual(updated, ["1328V"]);
   assert.strictEqual(items[0].sellPrice, tyrePrices.sellExclFromFitted(city.price, settings));
   assert.strictEqual(items[1].sellPrice, 20);
+
+  const ll = tyrePrices.matchPublishedCard(
+    {
+      category: "tyre",
+      name: "205/55R16 LL COMFORT MASTER 91V **",
+      partNumber: "LL205556/CM/V",
+      brand: "",
+      qtyOnHand: 1,
+    },
+    published
+  );
+  assert.ok(ll);
+  assert.strictEqual(ll.brand, "Linglong");
+  assert.strictEqual(ll.size, "205/55R16");
+
+  const stockFor = tyrePrices.workshopTyreStock([
+    {
+      category: "tyre",
+      name: "175/65R14 LL GREEN-MAX ET 82T",
+      partNumber: "LL75654GM",
+      qtyOnHand: 2,
+    },
+    {
+      category: "tyre",
+      name: "LL COMFORT MASTER 94V ** LL215557CM",
+      partNumber: "215/55R17",
+      qtyOnHand: 2,
+    },
+    {
+      category: "tyre",
+      name: "205/55R16 Vitora Sportlife 94W",
+      brand: "Vitora",
+      qtyOnHand: 4,
+    },
+  ]);
+  assert.strictEqual(stockFor("175/65R14", "Linglong", "GREEN-MAX ET", "82T"), 2);
+  assert.strictEqual(stockFor("215/55R17", "Linglong", "Comfort Master", "94V"), 2);
+  assert.strictEqual(stockFor("205/55R16", "Vitora", "Sportlife", "94W"), 4);
+  assert.strictEqual(stockFor("175/65R14", "Linglong", "Comfort Master", "82H"), 0);
+  assert.strictEqual(stockFor("205/55R16", "Mazzini", "ECO307", "91V"), 0);
+
+  const reversed = tyrePrices.matchPublishedCard(
+    {
+      category: "tyre",
+      name: "LL COMFORT MASTER 94V ** LL215557CM",
+      partNumber: "215/55R17",
+      brand: "",
+    },
+    tyrePrices.buildPublic(
+      [row({ size: "215/55R17", brand: "Linglong", pattern: "COMFORT MASTER", load_speed: "94V", cost_ex: 80 })],
+      settings,
+      "2026-12-15"
+    )
+  );
+  assert.ok(reversed);
+  assert.strictEqual(reversed.size, "215/55R17");
+  assert.strictEqual(reversed.brand, "Linglong");
 }
 
 console.log("tyre invoice prices ok");

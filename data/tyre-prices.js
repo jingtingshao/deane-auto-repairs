@@ -310,23 +310,46 @@ function loadSpeedCodes(text) {
   return codes;
 }
 
+/** Value Tyres invoices write Linglong as the brand code LL. */
+function canonicalTyreBrand(value) {
+  const compact = compactAlpha(value);
+  return compact === "LL" ? "LINGLONG" : compact;
+}
+
+/** Brand keys on a stock line: the brand field, plus a standalone LL / Linglong in the name. */
+function stockBrandKeys(item) {
+  const keys = new Set();
+  const add = (value) => {
+    const key = canonicalTyreBrand(value);
+    if (key) keys.add(key);
+  };
+  add(item?.brand);
+  for (const token of `${item?.name || ""} ${item?.partNumber || ""} ${item?.fitment || ""}`
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)) {
+    if (token === "LL" || token === "LINGLONG") add(token);
+  }
+  return keys;
+}
+
 /**
  * Workshop tyre stock (Admin → Stock, category Tyres, qty on hand > 0).
  * Returns (size, brand, pattern, load) => qty, matching size + brand + every tread-pattern word,
  * and the load / speed rating when both the stock line and the price row give one.
+ * A stock line branded LL is Linglong.
  */
 function workshopTyreStock(items) {
   const { parseTyreName } = require("./tyre-suppliers");
   const list = [];
   for (const it of items || []) {
     if (it.category !== "tyre" || !(Number(it.qtyOnHand) > 0)) continue;
-    const text = `${it.name || ""} ${it.partNumber || ""}`;
+    const text = `${it.name || ""} ${it.partNumber || ""} ${it.fitment || ""}`;
     const compact = /\b(\d{3})(\d{2})(\d{2})(C?)\b/i.exec(text);
     const size = parseTyreName(text)?.size || (compact ? `${compact[1]}/${compact[2]}R${compact[3]}${compact[4].toUpperCase()}` : null);
     if (!size) continue;
     list.push({
       size: sizeCmp(size),
-      brand: String(it.brand || "").toUpperCase().replace(/\s+/g, ""),
+      brands: stockBrandKeys(it),
       text: `${text} ${it.brand || ""}`.toUpperCase().replace(/\s+/g, ""),
       tokens: stockTokens(text),
       loads: loadSpeedCodes(`${it.name || ""} ${it.fitment || ""}`),
@@ -335,12 +358,12 @@ function workshopTyreStock(items) {
   }
   return (size, brand, pattern, load) => {
     const key = sizeCmp(size);
-    const b = String(brand || "").toUpperCase().replace(/\s+/g, "");
+    const wantBrand = canonicalTyreBrand(brand);
     const want = stockTokens(pattern);
     const wantLoads = loadSpeedCodes(load);
     let qty = 0;
     for (const s of list) {
-      if (s.size !== key || !b || !(s.brand === b || s.text.includes(b))) continue;
+      if (s.size !== key || !wantBrand || !(s.brands.has(wantBrand) || s.text.includes(wantBrand))) continue;
       if (![...want].every((t) => s.tokens.has(t) || s.text.includes(t))) continue;
       if (wantLoads.size && s.loads.size && ![...wantLoads].some((c) => s.loads.has(c))) continue;
       qty += s.qty;
@@ -598,7 +621,7 @@ function matchPublishedCard(item, published) {
   if (!item || item.category !== "tyre" || !published) return null;
   const { parseTyreName } = require("./tyre-suppliers");
   const text = `${item.name || ""} ${item.partNumber || ""} ${item.fitment || ""} ${item.brand || ""}`;
-  const parsed = parseTyreName(item.name, item.partNumber) || parseTyreName(item.fitment || "");
+  const parsed = parseTyreName(text) || parseTyreName(item.name, item.partNumber) || parseTyreName(item.fitment || "");
   const compactSize = /\b(\d{3})(\d{2})(\d{2})(C?)\b/i.exec(text);
   const size =
     parsed?.size ||
@@ -618,13 +641,14 @@ function matchPublishedCard(item, published) {
   }
   if (!cards.length) return null;
   const hay = compactAlpha(text);
-  const brand = compactAlpha(item.brand || parsed?.brand || "");
+  const brands = stockBrandKeys(item);
+  const explicit = canonicalTyreBrand(item.brand);
   const loads = loadSpeedCodes(`${item.name || ""} ${item.fitment || ""}`);
   const ranked = [];
   for (const card of cards) {
-    const cardBrand = compactAlpha(card.brand);
-    if (!cardBrand || !hay.includes(cardBrand)) continue;
-    if (brand && brand !== cardBrand) continue;
+    const cardBrand = canonicalTyreBrand(card.brand);
+    if (!cardBrand || !(brands.has(cardBrand) || hay.includes(cardBrand))) continue;
+    if (explicit && explicit !== cardBrand) continue;
     const pattern = compactAlpha(card.pattern);
     const patternOk =
       !pattern || hay.includes(pattern) || [...stockTokens(card.pattern)].every((t) => hay.includes(t));
@@ -635,14 +659,14 @@ function matchPublishedCard(item, published) {
     ranked.push({
       card,
       patternLen: pattern.length,
-      score: (brand && brand === cardBrand ? 5 : 1) + (pattern && hay.includes(pattern) ? 4 : 1) + (cardLoads.size && loads.size ? 2 : 0),
+      score: (explicit && explicit === cardBrand ? 5 : 1) + (pattern && hay.includes(pattern) ? 4 : 1) + (cardLoads.size && loads.size ? 2 : 0),
       price: Number(card.price) || 0,
     });
   }
   if (!ranked.length) {
     const brandCards = cards.filter((card) => {
-      const cardBrand = compactAlpha(card.brand);
-      return cardBrand && (brand ? brand === cardBrand : hay.includes(cardBrand));
+      const cardBrand = canonicalTyreBrand(card.brand);
+      return cardBrand && (explicit ? explicit === cardBrand : brands.has(cardBrand) || hay.includes(cardBrand));
     });
     if (brandCards.length && new Set(brandCards.map((c) => compactAlpha(c.brand))).size === 1) {
       brandCards.sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
