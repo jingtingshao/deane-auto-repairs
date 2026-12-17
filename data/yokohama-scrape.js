@@ -15,12 +15,25 @@ const YOKOHAMA = "https://dealers.yokohama.co.nz";
 const SEARCH_URL = `${YOKOHAMA}/WebOrder/Product/Search`;
 const DEFAULT_TYREWISE = 6.65;
 
-/** Sizes to search when no CLI sizes are given. */
+/**
+ * Sizes to search when no CLI sizes are given.
+ * Dealer Common Searches (Passenger / LT, 50 sizes) plus sizes already on the website
+ * that are not on that chart. A merge upload replaces every Yokohama row, so this list
+ * has to include the old sizes or those prices disappear.
+ */
 const DEFAULT_SIZES = [
-  "175/65R14", "185/60R15", "185/65R15", "195/50R15", "195/55R15", "195/60R15", "195/65R15",
-  "205/55R16", "205/60R16", "205/65R16", "215/45R17", "215/50R17", "215/55R17", "215/60R16",
-  "215/65R16", "215/70R16", "225/40R18", "225/45R17", "225/50R17", "225/55R17", "225/60R17",
-  "225/65R17", "235/45R18", "235/55R17", "235/55R18", "235/60R18", "245/40R18", "245/45R18",
+  "175/65R14", "185/65R14",
+  "185/60R15", "185/65R15", "195/50R15", "195/55R15", "195/60R15", "195/65R15",
+  "205/65R15", "205/75R15", "215/70R15", "225/75R15", "235/75R15",
+  "205/55R16", "205/60R16", "205/65R16", "215/55R16", "215/60R16", "215/65R16", "215/70R16",
+  "225/60R16", "225/65R16", "225/70R16", "225/75R16", "235/65R16", "235/70R16", "235/85R16",
+  "245/75R16", "265/75R16",
+  "205/50R17", "215/45R17", "215/50R17", "215/55R17", "215/60R17", "215/65R17",
+  "225/45R17", "225/50R17", "225/55R17", "225/60R17", "225/65R17",
+  "235/55R17", "235/60R17", "235/65R17", "245/65R17", "245/70R17", "265/70R17",
+  "225/40R18", "235/45R18", "235/55R18", "235/55R19", "235/55R20", "235/60R18", "245/40R18", "245/45R18", "245/60R18",
+  "275/65R18", "275/70R18",
+  "275/55R20", "275/60R20",
 ];
 
 function money(text) {
@@ -43,6 +56,38 @@ function stockText(onHand) {
 function tyrewiseFromText(text) {
   const m = /TYREWISE\s*=\s*\$?\s*([\d.]+)/i.exec(String(text || ""));
   return m ? Number(m[1]) : DEFAULT_TYREWISE;
+}
+
+const PATTERN_JUNK = /^(ND|XL|LT|RF|TL|AS|HT|MADE|IN|JAPAN|NG|MO|ASY)$/i;
+
+/** Tread code, not a load index, size, or a single leftover letter. */
+function yokohamaPatternOk(token) {
+  const t = String(token || "");
+  if (!/[A-Za-z]/.test(t)) return false;
+  if (/^Yokohama$/i.test(t)) return false;
+  if (/\d{3}\/\d{2}/.test(t)) return false;
+  if (/^R\d{3,5}$/i.test(t)) return false;
+  if (/^[A-Z]\d$/i.test(t)) return false;
+  if (/^\d+$/.test(t)) return false;
+  if (/^[A-Z]$/i.test(t)) return false;
+  if (/^\/?\d{2,3}(?:\/\d{2,3})?[A-Z]$/i.test(t)) return false;
+  if (PATTERN_JUNK.test(t)) return false;
+  return true;
+}
+
+/** Prefer ES32 / AL30 / A052 over a family name like Alliance or Advan. */
+function yokohamaPatternScore(token) {
+  const t = String(token || "");
+  if (/^[A-Z]{1,4}-[A-Z0-9]+$/i.test(t)) return 4;
+  if (/[A-Za-z]/.test(t) && /\d/.test(t) && t.length >= 3 && t.length <= 14) return 4;
+  if (/^[A-Z]{2,6}$/i.test(t)) return 2;
+  return 1;
+}
+
+function pickYokohamaPattern(tokens) {
+  const ok = (tokens || []).filter(yokohamaPatternOk);
+  ok.sort((a, b) => yokohamaPatternScore(b) - yokohamaPatternScore(a));
+  return (ok[0] || "").slice(0, 40);
 }
 
 /** Pull size / load / pattern out of messy Yokohama row text. */
@@ -85,23 +130,13 @@ function parseYokoFields({ sku, size, description, cost, onHand }) {
   if (sizeNorm) {
     rest = rest.replace(new RegExp(sizeNorm.replace("/", "[\\/\\s]*"), "gi"), " ");
   }
-  rest = rest.replace(/\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}(?:\.5)?C?/gi, " ");
+  rest = rest.replace(/\d{3}\s*\/\s*\d{2}\s*(?:Z?R)\s*\d{2}(?:\.5)?C?/gi, " ");
   if (loadSpeed) rest = rest.replace(new RegExp(`\\b${loadSpeed}\\b`, "g"), " ");
   const tokens = rest
     .split(/\s+/)
     .map((t) => t.replace(/[()]/g, ""))
     .filter(Boolean);
-  pattern = (
-    tokens.find(
-      (t) =>
-        /[A-Za-z]/.test(t) &&
-        !/^Yokohama$/i.test(t) &&
-        !/^\d{3}\/\d{2}R/i.test(t) &&
-        !/^R\d{3,5}$/i.test(t) &&
-        !/^[A-Z]\d$/i.test(t) &&
-        !/^\d+$/.test(t)
-    ) || ""
-  ).slice(0, 40);
+  pattern = pickYokohamaPattern(tokens);
 
   const tidy = `Yokohama ${sizeNorm} ${loadSpeed || ""} ${pattern}`.replace(/\s+/g, " ").trim();
   const p = parseTyreName(tidy, null, skuNorm);
@@ -478,24 +513,44 @@ async function searchSize(page, size, log = () => {}) {
   else await page.keyboard.press("Enter");
   await page.waitForTimeout(1500);
 
-  const bodyText = await page.evaluate(() => String(document.body?.innerText || ""));
-  const mentionsSize = bodyText.includes(q) || bodyText.includes(compact);
-  const hasGetCost = await page.getByText(/Get Cost/i).count();
-  const hasSku = await page.getByText(/SKU:/i).count();
-  if (!mentionsSize || (!hasGetCost && !hasSku)) {
+  const resultState = async () => {
+    const bodyText = await page.evaluate(() => String(document.body?.innerText || ""));
+    const mentionsSize = bodyText.includes(q) || bodyText.includes(compact);
+    const hasGetCost = await page.getByText(/Get Cost/i).count();
+    const hasSku = await page.getByText(/SKU:/i).count();
+    return { mentionsSize, hasGetCost, hasSku, ok: mentionsSize && (hasGetCost || hasSku) };
+  };
+
+  let state = await resultState();
+  if (!state.ok) {
+    const opened = page.getByRole("button", { name: /Common Searches/i });
+    if (await opened.count()) {
+      await opened.first().click().catch(() => {});
+      await page.waitForTimeout(600);
+    }
+    const tile = page.getByRole("button", { name: q, exact: true });
+    if (await tile.count()) {
+      log(`  typed search empty, opening Common Searches tile ${q}`);
+      await tile.first().click();
+      await page.waitForTimeout(1500);
+      state = await resultState();
+    }
+  }
+
+  if (!state.ok) {
     const dump = await describeControls(page);
     throw new Error(
-      `No search results for ${q} (tried ${compact}; sizeOnPage=${mentionsSize}). Controls: ${JSON.stringify(dump)}`
+      `No search results for ${q} (tried ${compact}; sizeOnPage=${state.mentionsSize}). Controls: ${JSON.stringify(dump)}`
     );
   }
-  log(`  results ok (Get Cost×${hasGetCost}, SKU×${hasSku})`);
+  log(`  results ok (Get Cost×${state.hasGetCost}, SKU×${state.hasSku})`);
 }
 
 async function revealAllCosts(page, log = () => {}) {
   // Always click the first remaining "Get Cost" — Angular rebuilds the list after each click,
   // so indexing nth(i) from a stale count misses rows.
   let clicked = 0;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 60; i++) {
     const link = page.getByText(/Get Cost/i).first();
     if (!(await link.count())) break;
     if (!(await link.isVisible().catch(() => false))) break;

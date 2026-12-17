@@ -68,6 +68,37 @@ const {
   assert.strictEqual(row.cost_ex, 70);
   assert.strictEqual(row.stock, "20+");
   assert.strictEqual(row.load_speed, "94V");
+  assert.strictEqual(row.pattern, "E400");
+}
+
+{
+  const dual = convertYokohamaRow({
+    sku: "1955515ES",
+    size: "195/55R15",
+    description: "Yokohama 195/55R15 85H/85V ES32 R2438/R2439 (A5) (A6)",
+    cost: "$120.00",
+    onHand: "20+ More Available",
+  });
+  assert.strictEqual(dual.pattern, "ES32");
+  assert.ok(!dual.pattern.includes("/"), dual.pattern);
+
+  const alliance = convertYokohamaRow({
+    sku: "1955515AL",
+    size: "195/55R15",
+    description: "Alliance 195/55R15 85H AL30 (MADE IN JAPAN) R3068 (E4)",
+    cost: "$80.00",
+    onHand: "20+",
+  });
+  assert.strictEqual(alliance.pattern, "AL30");
+
+  const aa = convertYokohamaRow({
+    sku: "1756514AA",
+    size: "175/65R14",
+    description: "Yokohama 175/65R14 82H A AA R3481 (A1)",
+    cost: "$90.00",
+    onHand: "1",
+  });
+  assert.strictEqual(aa.pattern, "AA");
 }
 
 {

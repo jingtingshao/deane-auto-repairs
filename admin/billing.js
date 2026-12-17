@@ -2846,7 +2846,6 @@ function renderTyreChoices(data) {
   }
   billingTyreResults.hidden = false;
   billingTyreResults.innerHTML = rows
-    .slice(0, 12)
     .map((row, index) => {
       const name = [row.brand, row.pattern].filter(Boolean).join(" ");
       return `<button type="button" class="stock-result" data-tyre-pick="${index}">

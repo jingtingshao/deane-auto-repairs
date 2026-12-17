@@ -3014,6 +3014,11 @@ label.check input {
   margin: 0.35rem 0 0.75rem;
 }
 
+#billing-tyre-results {
+  max-height: min(24rem, 70vh);
+  overflow: auto;
+}
+
 .stock-result {
   display: flex;
   justify-content: space-between;
@@ -3039,6 +3044,7 @@ label.check input {
 }
 
 .stock-sell {
+  flex-shrink: 0;
   text-align: right;
   white-space: nowrap;
 }
