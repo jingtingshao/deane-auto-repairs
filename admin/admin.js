@@ -619,38 +619,58 @@ window.DeaneAdmin = {
   },
   fillCustomerSelect(selectEl, directory, selectedId = "") {
     if (!selectEl) return;
-    const seen = new Set();
-    const saved = [];
+    const current = String(selectedId || "");
+    // Rebuilding hundreds of <option>s on every open was a big part of invoice lag.
+    if (selectEl._deaneDirectory === directory && selectEl.options.length > 1) {
+      selectEl.value = current;
+      if (selectEl.value !== current) selectEl.selectedIndex = 0;
+      return;
+    }
+    const grouped = new Map();
     for (const row of directory || []) {
       const id = String(row?.customerId || "").trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      saved.push(this.customerById(directory, id) || row);
+      if (!id) continue;
+      let entry = grouped.get(id);
+      if (!entry) {
+        entry = {
+          row,
+          plates: [],
+          seen: new Set(),
+        };
+        grouped.set(id, entry);
+      }
+      for (const vehicle of this.customerVehicles(row)) {
+        const plate = String(vehicle.registration || "").trim().toUpperCase();
+        if (!plate || entry.seen.has(plate)) continue;
+        entry.seen.add(plate);
+        entry.plates.push(plate);
+      }
     }
-    const current = String(selectedId || "");
-    const options = saved
-      .slice()
-      .sort((a, b) =>
-        String(a.customerName || "").localeCompare(String(b.customerName || ""))
-      )
-      .map((row) => {
+    const options = [...grouped.entries()]
+      .map(([id, entry]) => {
+        const row = entry.row;
         const labelName =
           [row.firstName, row.lastName].filter(Boolean).join(" ") ||
           row.customerName;
-        const plates = this.customerVehicles(row)
-          .map((v) => String(v.registration || "").trim().toUpperCase())
-          .filter(Boolean);
         const plateLabel =
-          plates.length <= 1 ? plates[0] || "" : `${plates[0]} +${plates.length - 1}`;
+          entry.plates.length <= 1
+            ? entry.plates[0] || ""
+            : `${entry.plates[0]} +${entry.plates.length - 1}`;
         const seq = Number(row.customerSeq || row.dailySeq) || 0;
         const label = [seq || "", labelName || "Customer", plateLabel]
           .filter(Boolean)
           .join(" · ");
-        const sel = row.customerId === current ? " selected" : "";
-        return `<option value="${escapeAttr(row.customerId)}"${sel}>${escapeHtml(label)}</option>`;
+        const sel = id === current ? " selected" : "";
+        return {
+          name: String(row.customerName || ""),
+          html: `<option value="${escapeAttr(id)}"${sel}>${escapeHtml(label)}</option>`,
+        };
       })
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((row) => row.html)
       .join("");
     selectEl.innerHTML = `<option value="">Select customer…</option>${options}`;
+    selectEl._deaneDirectory = directory;
     selectEl.value = current;
   },
   fillVehicleSelect(selectEl, row, selectedId = "") {
