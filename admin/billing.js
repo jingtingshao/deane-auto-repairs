@@ -17,6 +17,9 @@ let lineRows = [];
 let paymentRows = [];
 let billingDocs = [];
 let customerDirectory = [];
+let customerDirectoryLoadedAt = 0;
+let customerDirectoryInflight = null;
+const CUSTOMER_DIR_TTL_MS = 60 * 1000;
 let fillingBillForm = false;
 let listKind = "quote";
 let listFilter = "all";
@@ -660,18 +663,34 @@ function renderBillingList() {
 }
 
 async function loadBillingList() {
-  await loadCatalog();
-  await loadCustomerDirectory();
-  billingDocs = await Admin.api("/api/billing");
+  const [, , docs] = await Promise.all([
+    loadCatalog(),
+    loadCustomerDirectory(),
+    Admin.api("/api/billing"),
+  ]);
+  billingDocs = docs;
   renderBillingList();
 }
 
-async function loadCustomerDirectory() {
-  try {
-    customerDirectory = await Admin.api("/api/customers");
-  } catch {
-    customerDirectory = [];
-  }
+async function loadCustomerDirectory(opts = {}) {
+  const force = Boolean(opts.force);
+  const fresh =
+    customerDirectory.length &&
+    Date.now() - customerDirectoryLoadedAt < CUSTOMER_DIR_TTL_MS;
+  if (!force && fresh) return customerDirectory;
+  if (!force && customerDirectoryInflight) return customerDirectoryInflight;
+  customerDirectoryInflight = (async () => {
+    try {
+      customerDirectory = await Admin.api("/api/customers");
+      customerDirectoryLoadedAt = Date.now();
+    } catch {
+      if (!customerDirectory.length) customerDirectory = [];
+    } finally {
+      customerDirectoryInflight = null;
+    }
+    return customerDirectory;
+  })();
+  return customerDirectoryInflight;
 }
 
 function partyDisplayName(row) {
@@ -931,8 +950,11 @@ function resetBillingPartyFields() {
 
 async function openDoc(id) {
   serviceStockDismissed = false;
-  await loadCustomerDirectory();
-  currentBill = await Admin.api(`/api/billing/${id}`);
+  const [doc] = await Promise.all([
+    Admin.api(`/api/billing/${id}`),
+    loadCustomerDirectory(),
+  ]);
+  currentBill = doc;
   listKind = currentBill.kind === "invoice" ? "invoice" : "quote";
   Admin.setSection(listKind === "invoice" ? "invoices" : "quotes");
   updateListChrome();
@@ -2004,7 +2026,8 @@ async function saveBill(opts = {}) {
       String(payload.customerName || "").trim() ||
       String(payload.registration || "").trim()
   );
-  if (currentBill.unsaved || !currentBill.id) {
+  const creating = Boolean(currentBill.unsaved || !currentBill.id);
+  if (creating) {
     if (!hasCustomer) {
       throw new Error("Choose a customer (or enter a name / plate) before saving.");
     }
@@ -2020,6 +2043,10 @@ async function saveBill(opts = {}) {
       method: "PUT",
       body: JSON.stringify(payload),
     });
+  }
+  if (creating) {
+    // New invoice may have created/updated a customer — refresh on next open.
+    customerDirectoryLoadedAt = 0;
   }
   if (opts.refresh !== false) fillForm(currentBill);
   updateActionButtons();

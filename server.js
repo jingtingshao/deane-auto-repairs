@@ -469,10 +469,30 @@ function readReports() {
 
 function writeReports(reports) {
   writeJsonArray(REPORTS_FILE, reports);
+  invalidateListCustomersCache();
+}
+
+/** One-shot legacy repairs per process — re-scanning every read made invoice open/save slow. */
+let billingNeedsLegacyRepair = true;
+let jobsNeedMigrate = true;
+let listCustomersCache = { sig: "", rows: null };
+
+function dataFileSig(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+function invalidateListCustomersCache() {
+  listCustomersCache = { sig: "", rows: null };
 }
 
 function readBilling() {
   const docs = readJsonArray(BILLING_FILE, "quotes and invoices");
+  if (!billingNeedsLegacyRepair) return docs;
   if (repairLegacyConvertedBilling(docs)) {
     try {
       writeBilling(docs);
@@ -480,12 +500,14 @@ function readBilling() {
       console.error("Could not unify quote/invoice numbers:", err);
     }
   }
+  billingNeedsLegacyRepair = false;
   return docs;
 }
 
 function writeBilling(docs) {
   writeJsonArray(BILLING_FILE, docs);
   bumpBillingHighWater(docs);
+  invalidateListCustomersCache();
 }
 
 function issueStoredDraftInvoices() {
@@ -499,8 +521,11 @@ function issueStoredDraftInvoices() {
   if (changed) writeBilling(docs);
 }
 
+let customersNeedNumberPass = true;
+
 function readSavedCustomers() {
   const rows = readJsonArray(CUSTOMERS_FILE, "customers");
+  if (!customersNeedNumberPass) return rows;
   if (ensureUniqueCustomerNumbers(rows)) {
     try {
       writeSavedCustomers(rows);
@@ -508,11 +533,13 @@ function readSavedCustomers() {
       console.error("Could not save customer numbers:", err);
     }
   }
+  customersNeedNumberPass = false;
   return rows;
 }
 
 function readJobs() {
   const jobs = readJsonArray(JOBS_FILE, "jobs");
+  if (!jobsNeedMigrate) return jobs;
   let changed = false;
   for (const job of jobs) {
     const workPhotos = sanitizePhotoRefs(job.workPhotos);
@@ -540,6 +567,7 @@ function readJobs() {
     }
   }
   if (alignLinkedJobNumbers(jobs)) changed = true;
+  jobsNeedMigrate = false;
   if (changed) {
     try {
       writeJobs(jobs);
@@ -1349,7 +1377,7 @@ function issueJobStock(job, previousParts) {
 }
 
 /** Create a job card from an accepted quote (or return the existing one). */
-function ensureJobFromAcceptedQuote(docs, quote, invoice) {
+function ensureJobFromAcceptedQuote(docs, quote, invoice, opts = {}) {
   if (!quote && !invoice) return null;
   const source = quote || invoice;
   const fields = customerFieldsForJob(source);
@@ -1402,7 +1430,8 @@ function ensureJobFromAcceptedQuote(docs, quote, invoice) {
         if (existing.workRequested) changed = true;
       }
       existing.status = jobsLib.normalizeJobStatus(existing.status, existing.parts);
-      if (issueJobStock(existing)) changed = true;
+      // Caller syncJobFromInvoiceExtras already aligns + issues stock — avoid doing it twice.
+      if (!opts.deferStock && issueJobStock(existing)) changed = true;
       if (changed) {
         existing.updatedAt = nowIso();
         jobs[index] = existing;
@@ -1639,14 +1668,17 @@ function syncJobFromInvoiceExtras(docs, invoice) {
     (invoice.quoteId &&
       docs.find((d) => d.id === invoice.quoteId && d.kind === "quote")) ||
     null;
-  const ensured = ensureJobFromAcceptedQuote(docs, quote || invoice, invoice);
+  const ensured = ensureJobFromAcceptedQuote(docs, quote || invoice, invoice, {
+    deferStock: true,
+  });
   if (!ensured?.job) return null;
   const extras = jobsLib.partsFromQuoteLines(invoice.lines || [], () => randomUUID());
   const jobs = readJobs();
   const index = jobs.findIndex((j) => j.id === ensured.job.id);
   if (index < 0) return ensured;
   const merged = extras.length ? jobsLib.mergeNewParts(jobs[index], extras) : false;
-  const oilLinked = rememberOilOnInvoice(invoice, readInventoryItems());
+  const items = readInventoryItems();
+  const oilLinked = rememberOilOnInvoice(invoice, items);
   const aligned = alignJobStockWithInvoice(jobs[index], invoice);
   const issued = issueJobStock(jobs[index]);
   if (oilLinked) writeBilling(docs);
@@ -3298,6 +3330,7 @@ function unmatchInvoiceCandidate(candidateId, req) {
 function writeSavedCustomers(rows) {
   writeJsonArray(CUSTOMERS_FILE, rows);
   bumpCustomerHighWater(rows);
+  invalidateListCustomersCache();
 }
 
 function nzCalendarDate(iso) {
@@ -3959,6 +3992,20 @@ function mergeCustomer(map, incoming) {
 }
 
 function listCustomers() {
+  const sig = [
+    dataFileSig(CUSTOMERS_FILE),
+    dataFileSig(BILLING_FILE),
+    dataFileSig(REPORTS_FILE),
+  ].join("|");
+  if (listCustomersCache.sig === sig && Array.isArray(listCustomersCache.rows)) {
+    return listCustomersCache.rows;
+  }
+  const rows = buildCustomerDirectory();
+  listCustomersCache = { sig, rows };
+  return rows;
+}
+
+function buildCustomerDirectory() {
   const map = new Map();
   const plateOwner = new Map();
   const seqById = new Map();
@@ -4127,6 +4174,40 @@ function listCustomers() {
       if (a.wofExpiry && b.wofExpiry) return a.wofExpiry.localeCompare(b.wofExpiry);
       return String(a.customerName).localeCompare(String(b.customerName));
     });
+}
+
+/** Fingerprint of lines that affect job cards / stock — payment-only saves can skip sync. */
+function billingLinesStockKey(doc) {
+  return JSON.stringify(
+    (doc?.lines || []).map((line) => [
+      String(line?.id || ""),
+      String(line?.description || "").trim(),
+      Number(line?.qty) || 0,
+      Number(line?.unitPriceIncl) || 0,
+      Number(line?.gstInclUnit) || 0,
+      String(line?.stockItemId || "").trim(),
+    ])
+  );
+}
+
+function invoiceNeedsJobSync(before, after) {
+  if (!after || after.kind !== "invoice" || after.status === "void") return false;
+  if (!after.jobId) return true;
+  if (!before) return true;
+  if (billingLinesStockKey(before) !== billingLinesStockKey(after)) return true;
+  const partyFields = [
+    "customerId",
+    "customerName",
+    "customerEmail",
+    "customerPhone",
+    "registration",
+    "vehicle",
+    "odometer",
+  ];
+  for (const field of partyFields) {
+    if (String(before[field] || "") !== String(after[field] || "")) return true;
+  }
+  return false;
 }
 
 function billingNumberParts(number) {
@@ -8354,15 +8435,21 @@ app.put("/api/billing/:id", requireAdmin, requireCurrentBillingIfTech, (req, res
   docs[index] = next;
 
   if (next.kind === "invoice") {
-    try {
-      applyInvoiceWofToCustomer(next);
-    } catch (err) {
-      console.error("Could not save WOF expiry on customer:", err);
+    const wofChanged =
+      String(current.wofExpiry || "") !== String(next.wofExpiry || "");
+    if (wofChanged) {
+      try {
+        applyInvoiceWofToCustomer(next);
+      } catch (err) {
+        console.error("Could not save WOF expiry on customer:", err);
+      }
     }
-    try {
-      syncJobFromInvoiceExtras(docs, next);
-    } catch (err) {
-      console.error("Could not add invoice extras to job card:", err);
+    if (invoiceNeedsJobSync(current, next)) {
+      try {
+        syncJobFromInvoiceExtras(docs, next);
+      } catch (err) {
+        console.error("Could not add invoice extras to job card:", err);
+      }
     }
   }
 
@@ -8375,7 +8462,13 @@ app.put("/api/billing/:id", requireAdmin, requireCurrentBillingIfTech, (req, res
         {},
         catalog.computeDocTotals(next)
       );
-      if (payment.paymentStatus === "paid") {
+      const wasPaid =
+        normalizeInvoicePayment(
+          current,
+          {},
+          catalog.computeDocTotals(current)
+        ).paymentStatus === "paid";
+      if (payment.paymentStatus === "paid" && !wasPaid) {
         persistQualifiedReferrals(next.customerId, docs);
       }
     } catch (err) {
