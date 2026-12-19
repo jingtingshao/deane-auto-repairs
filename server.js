@@ -8072,7 +8072,7 @@ app.get("/api/billing/tyre-prices", requireAdmin, (req, res) => {
     data.fittingIncl = settings.fittingIncl;
     data.rows = (data.rows || []).map((row) => ({
       ...row,
-      invoice: catalog.fittedInvoiceParts(row.sellPrice, settings),
+      invoice: catalog.fittedInvoiceParts(row.sellPrice, settings, row.fitting),
     }));
     res.json(data);
   } catch (err) {
@@ -10389,7 +10389,8 @@ function websiteInvoiceParts(item) {
   if (!published) return null;
   const card = tyrePricesLib.matchPublishedCard(item, published);
   if (!card?.price) return null;
-  return catalog.fittedInvoiceParts(card.price, readTyrePriceState().settings);
+  const settings = readTyrePriceState().settings;
+  return catalog.fittedInvoiceParts(card.price, settings, tyrePricesLib.fittingForCard(card, card.size, settings));
 }
 
 function formulaInvoiceParts(sellExcl) {
@@ -11497,7 +11498,8 @@ function presentInventoryItem(row) {
   const card = tyrePricesLib.matchPublishedCard(item, published);
   if (!card?.price) return item;
   const settings = readTyrePriceState().settings;
-  const invoice = catalog.fittedInvoiceParts(card.price, settings);
+  const fitting = tyrePricesLib.fittingForCard(card, card.size, settings);
+  const invoice = catalog.fittedInvoiceParts(card.price, settings, fitting);
   if (!invoice) return item;
   return {
     ...item,
@@ -11507,7 +11509,7 @@ function presentInventoryItem(row) {
       pattern: card.pattern,
       load: card.load || "",
       fitted: invoice.fittedIncl,
-      sellExcl: tyrePricesLib.sellExclFromFitted(card.price, settings),
+      sellExcl: tyrePricesLib.sellExclFromFitted(card.price, settings, fitting),
       invoice,
     },
   };

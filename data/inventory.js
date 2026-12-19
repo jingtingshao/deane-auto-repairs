@@ -63,7 +63,7 @@ function tyreSellPrice(item) {
   const fee = Number(item?.stewardshipFee) > 0 ? Number(item.stewardshipFee) : 0;
   const tyreCost = fee > 0 && Number(item?.tyrePrice) > 0 ? Number(item.tyrePrice) : Number(item?.costPrice) || 0;
   if (!(tyreCost > 0)) return 0;
-  return tyrePrices.stockSellExcl(tyreCost, fee, tyreSettings);
+  return tyrePrices.stockSellExcl(tyreCost, fee, tyreSettings, item);
 }
 
 const GUESS_RULES = [
@@ -283,7 +283,7 @@ function normalizeItem(raw) {
   const sellPrice =
     sellRaw == null || sellRaw === ""
       ? category?.id === "tyre"
-        ? tyreSellPrice({ ...split, costPrice })
+        ? tyreSellPrice({ ...raw, ...split, costPrice })
         : suggestPrice(costPrice, category?.id, raw?.fitment).sell
       : roundMoney(Math.max(0, Number(sellRaw) || 0));
   return {

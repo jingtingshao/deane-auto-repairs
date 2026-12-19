@@ -29,14 +29,28 @@ function inclSum(parts) {
 
 {
   for (const cost of [44.5, 80, 120, 250, 450]) {
-    const fitted = tyrePrices.sellPrice(row({ cost_ex: cost, brand: "Michelin", pattern: "A" }), settings);
-    const parts = catalog.fittedInvoiceParts(fitted, settings);
+    const sample = row({ cost_ex: cost, brand: "Michelin", pattern: "A" });
+    const fitted = tyrePrices.sellPrice(sample, settings);
+    const fitting = tyrePrices.fittingInclFor(sample, settings);
+    const parts = catalog.fittedInvoiceParts(fitted, settings, fitting);
     assert.strictEqual(Math.round(inclSum(parts) * 100) / 100, fitted, `split of $${fitted}`);
     assert.strictEqual(
-      tyrePrices.sellExclFromFitted(fitted, settings),
-      tyrePrices.stockSellExcl(cost, 6.65, settings)
+      tyrePrices.sellExclFromFitted(fitted, settings, fitting),
+      tyrePrices.stockSellExcl(cost, 6.65, settings, sample)
     );
   }
+
+  const r19 = row({ size: "255/50R19", cost_ex: 250, brand: "Michelin", pattern: "A", load_speed: "107W" });
+  const r19Fitted = tyrePrices.sellPrice(r19, settings);
+  const r19Fit = tyrePrices.fittingInclFor(r19, settings);
+  assert.strictEqual(r19Fit, 35);
+  assert.strictEqual(Math.round(inclSum(catalog.fittedInvoiceParts(r19Fitted, settings, r19Fit)) * 100) / 100, r19Fitted);
+
+  const runFlat = row({ size: "255/50R19", cost_ex: 250, brand: "Michelin", pattern: "Pilot", variant: "SSR", load_speed: "107W" });
+  const rfFitted = tyrePrices.sellPrice(runFlat, settings);
+  const rfFit = tyrePrices.fittingInclFor(runFlat, settings);
+  assert.strictEqual(rfFit, 60);
+  assert.strictEqual(Math.round(inclSum(catalog.fittedInvoiceParts(rfFitted, settings, rfFit)) * 100) / 100, rfFitted);
 }
 
 {
@@ -63,7 +77,7 @@ function inclSum(parts) {
   assert.ok(city);
   assert.strictEqual(city.size, "175/65R14");
   assert.strictEqual(String(city.pattern).toLowerCase(), "citylife");
-  const parts = catalog.fittedInvoiceParts(city.price, settings);
+  const parts = catalog.fittedInvoiceParts(city.price, settings, city.fitting);
   assert.strictEqual(Math.round(inclSum(parts) * 100) / 100, city.price);
 
   const choices = tyrePrices.websiteChoices(published, "20555", settings);
@@ -92,7 +106,7 @@ function inclSum(parts) {
   ];
   const updated = tyrePrices.syncStockSellToWebsite(items, published, settings);
   assert.deepStrictEqual(updated, ["1328V"]);
-  assert.strictEqual(items[0].sellPrice, tyrePrices.sellExclFromFitted(city.price, settings));
+  assert.strictEqual(items[0].sellPrice, tyrePrices.sellExclFromFitted(city.price, settings, city.fitting));
   assert.strictEqual(items[1].sellPrice, 20);
 
   const ll = tyrePrices.matchPublishedCard(

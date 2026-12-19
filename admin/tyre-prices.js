@@ -8,6 +8,10 @@
   const tierFiltersEl = document.getElementById("tyre-tier-filters");
   const settingsForm = document.getElementById("tyre-settings-form");
   const fittingEl = document.getElementById("tyre-fitting");
+  const fittingR17El = document.getElementById("tyre-fitting-r17");
+  const fittingR19El = document.getElementById("tyre-fitting-r19");
+  const fittingR21El = document.getElementById("tyre-fitting-r21");
+  const fittingRunFlatEl = document.getElementById("tyre-fitting-runflat");
   const tyrewiseEl = document.getElementById("tyre-tyrewise");
   const publishInfoEl = document.getElementById("tyre-publish-info");
   const publishBtn = document.getElementById("btn-tyre-publish");
@@ -41,13 +45,17 @@
 
   function settingsLabel(s) {
     if (!s) return "";
-    return `markup on the tyre by cost (40% under $100 down to 15% from $400), supplier specials used, fitting ${money(s.fittingIncl, 0)}, Tyrewise ${s.includeTyrewise ? "included" : "left out"}`;
+    return `markup on the tyre by cost (40% under $100 down to 15% from $400), supplier specials used, fitting R16 ${money(s.fittingIncl, 0)} / R17–R18 ${money(s.fittingR17R18, 0)} / R19–R20 ${money(s.fittingR19R20, 0)} / R21–R22 ${money(s.fittingR21R22, 0)} / run-flat ${money(s.fittingRunFlat, 0)}, Tyrewise ${s.includeTyrewise ? "included" : "left out"}`;
   }
 
   function sameSettings(a, b) {
     return (
       a && b &&
       Number(a.fittingIncl) === Number(b.fittingIncl) &&
+      Number(a.fittingR17R18) === Number(b.fittingR17R18) &&
+      Number(a.fittingR19R20) === Number(b.fittingR19R20) &&
+      Number(a.fittingR21R22) === Number(b.fittingR21R22) &&
+      Number(a.fittingRunFlat) === Number(b.fittingRunFlat) &&
       Boolean(a.includeTyrewise) === Boolean(b.includeTyrewise)
     );
   }
@@ -73,6 +81,10 @@
     renderPublishInfo();
     const s = meta.settings;
     if (fittingEl) fittingEl.value = s.fittingIncl;
+    if (fittingR17El) fittingR17El.value = s.fittingR17R18;
+    if (fittingR19El) fittingR19El.value = s.fittingR19R20;
+    if (fittingR21El) fittingR21El.value = s.fittingR21R22;
+    if (fittingRunFlatEl) fittingRunFlatEl.value = s.fittingRunFlat;
     if (tyrewiseEl) tyrewiseEl.value = s.includeTyrewise ? "yes" : "no";
     if (dataInfoEl) {
       const sources = (meta.sources || [])
@@ -261,6 +273,10 @@
         method: "PUT",
         body: JSON.stringify({
           fittingIncl: Number(fittingEl.value),
+          fittingR17R18: Number(fittingR17El.value),
+          fittingR19R20: Number(fittingR19El.value),
+          fittingR21R22: Number(fittingR21El.value),
+          fittingRunFlat: Number(fittingRunFlatEl.value),
           includeTyrewise: tyrewiseEl.value === "yes",
         }),
       });

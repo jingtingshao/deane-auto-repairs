@@ -383,7 +383,7 @@
 
         const spec = document.createElement("p");
         spec.className = "tyre-quote-spec";
-        spec.textContent = [size, opt.load].filter(Boolean).join(" · ");
+        spec.textContent = [size, opt.load, opt.runFlat ? "Run-flat" : ""].filter(Boolean).join(" · ");
 
         const price = document.createElement("p");
         price.className = "tyre-quote-price";

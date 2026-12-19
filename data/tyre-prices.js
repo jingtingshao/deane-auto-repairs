@@ -1,7 +1,11 @@
 const GST = 0.15;
 const DEFAULT_TYREWISE_EX = 6.65;
 const DEFAULT_SETTINGS = Object.freeze({
-  fittingIncl: 30,
+  fittingIncl: 30, // R16 and smaller
+  fittingR17R18: 30,
+  fittingR19R20: 35,
+  fittingR21R22: 45,
+  fittingRunFlat: 60,
   includeTyrewise: true,
 });
 /**
@@ -41,13 +45,70 @@ function num(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+function fittingAmount(value, fallback) {
+  const n = num(value);
+  return n !== null && n >= 0 && n <= 500 ? n : fallback;
+}
+
 function normalizeSettings(input = {}) {
-  const fitting = num(input.fittingIncl);
   return {
-    fittingIncl: fitting !== null && fitting >= 0 && fitting <= 500 ? fitting : DEFAULT_SETTINGS.fittingIncl,
+    fittingIncl: fittingAmount(input.fittingIncl, DEFAULT_SETTINGS.fittingIncl),
+    fittingR17R18: fittingAmount(input.fittingR17R18, DEFAULT_SETTINGS.fittingR17R18),
+    fittingR19R20: fittingAmount(input.fittingR19R20, DEFAULT_SETTINGS.fittingR19R20),
+    fittingR21R22: fittingAmount(input.fittingR21R22, DEFAULT_SETTINGS.fittingR21R22),
+    fittingRunFlat: fittingAmount(input.fittingRunFlat, DEFAULT_SETTINGS.fittingRunFlat),
     includeTyrewise:
       input.includeTyrewise === undefined ? DEFAULT_SETTINGS.includeTyrewise : Boolean(input.includeTyrewise),
   };
+}
+
+function rimInches(size) {
+  const m = /R(\d{2}(?:\.\d+)?)/i.exec(String(size || ""));
+  return m ? Number(m[1]) : null;
+}
+
+function sizeFromText(text) {
+  const raw = String(text || "");
+  const parsed = normalizeSizeQuery(raw);
+  if (/^\d{3}\/\d{2}R\d{2}/.test(parsed)) return parsed;
+  const m = /\b(\d{3})\s*\/\s*(\d{2})\s*Z?R\s*F?\s*(\d{2})/i.exec(raw) || /\b(\d{3})(\d{2})(\d{2})\b/.exec(raw);
+  return m ? `${m[1]}/${m[2]}R${m[3]}` : "";
+}
+
+/** Run-flat / SSR / ROF / ZP, from the size, pattern, or supplier notes. */
+function isRunFlat(row = {}) {
+  const text = [row.size, row.pattern, row.variant, row.features, row.load_speed, row.name, row.fitment, row.notes]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    /\b(RUN[\s-]?FLATS?|RUNFLAT|SSR|ROF|RFT|ZP|ZPS|SELF[\s-]?SUPPORTING)\b/i.test(text) ||
+    /\d{2,3}\/\d{2}RF\d{2}/i.test(String(row.size || text))
+  );
+}
+
+function fittingSource(row = {}) {
+  if (row.size) return row;
+  const text = `${row.name || ""} ${row.fitment || ""} ${row.partNumber || ""}`;
+  return { ...row, size: sizeFromText(text), pattern: row.pattern || row.name || "", features: row.features || row.fitment || "" };
+}
+
+/** Fitting incl GST for one tyre: run-flat first, otherwise by rim size. R23+ uses the R21–R22 rate. */
+function fittingInclFor(row, settings) {
+  const s = normalizeSettings(settings);
+  const src = fittingSource(row || {});
+  if (isRunFlat(src)) return s.fittingRunFlat;
+  const rim = rimInches(src.size);
+  if (rim == null) return s.fittingIncl;
+  if (rim <= 16) return s.fittingIncl;
+  if (rim <= 18) return s.fittingR17R18;
+  if (rim <= 20) return s.fittingR19R20;
+  return s.fittingR21R22;
+}
+
+function fittingForCard(card, size, settings) {
+  if (card && Number.isFinite(Number(card.fitting))) return Number(card.fitting);
+  // Cards published before rim-based fitting still include the old flat fitting.
+  return normalizeSettings(settings).fittingIncl;
 }
 
 /** Markup % for a tyre cost ex GST (tiered so dear tyres are not marked up as hard). */
@@ -91,25 +152,28 @@ function tierOf(brand) {
 }
 
 /** tyre × GST × (1 + markup) + stewardship × GST + fitting, rounded up to the dollar. */
-function fittedPrice(tyreCost, stewardshipEx, settings) {
-  const fee = settings.includeTyrewise ? stewardshipEx ?? DEFAULT_TYREWISE_EX : 0;
-  return Math.ceil(tyreCost * (1 + GST) * (1 + markupPctForCost(tyreCost) / 100) + fee * (1 + GST) + settings.fittingIncl);
+function fittedPrice(tyreCost, stewardshipEx, settings, fittingIncl) {
+  const s = normalizeSettings(settings);
+  const fee = s.includeTyrewise ? stewardshipEx ?? DEFAULT_TYREWISE_EX : 0;
+  const fitting = fittingIncl == null ? s.fittingIncl : Number(fittingIncl) || 0;
+  return Math.ceil(tyreCost * (1 + GST) * (1 + markupPctForCost(tyreCost) / 100) + fee * (1 + GST) + fitting);
 }
 
 /** Priced from today's trade cost, specials included; the weekly refresh moves prices when a special ends. */
 function sellPrice(row, settings) {
   const cost = num(row.cost_ex);
   if (cost === null) return null;
-  return fittedPrice(cost, num(row.tyrewise_ex), settings);
+  return fittedPrice(cost, num(row.tyrewise_ex), settings, fittingInclFor(row, settings));
 }
 
 /**
  * Stock / invoice retail for one tyre = website fitted price less fitting, ex GST.
  * Fitting goes on the invoice as its own line, so tyre + fitting matches the website.
  */
-function stockSellExcl(tyreCost, stewardshipEx, settings) {
+function stockSellExcl(tyreCost, stewardshipEx, settings, row) {
   const s = normalizeSettings(settings);
-  const tyreIncl = fittedPrice(tyreCost, stewardshipEx > 0 ? stewardshipEx : null, s) - s.fittingIncl;
+  const fitting = fittingInclFor(row || {}, s);
+  const tyreIncl = fittedPrice(tyreCost, stewardshipEx > 0 ? stewardshipEx : null, s, fitting) - fitting;
   const cents = Math.round(tyreIncl * 100);
   return (cents - Math.round((cents * 3) / 23)) / 100;
 }
@@ -172,6 +236,8 @@ function buildPublic(rows, settings, scrapedOn) {
     load: row.load_speed || "",
     price,
     inStock: inStock(row),
+    fitting: fittingInclFor(row, settings),
+    runFlat: isRunFlat(row),
   });
   for (const size of keys) {
     // Brand filter always lists every brand for this size (including Budget options
@@ -180,7 +246,7 @@ function buildPublic(rows, settings, scrapedOn) {
     for (const r of groups.get(size)) {
       if (!num(r.cost_ex) || !r.brand || r.brand === "Other") continue;
       const c = card(tierOf(r.brand), r, sellPrice(r, settings));
-      const key = `${c.brand}|${c.pattern}|${c.load}`.toUpperCase();
+      const key = `${c.brand}|${c.pattern}|${c.load}|${c.runFlat ? "RF" : ""}`.toUpperCase();
       const prev = byModel.get(key);
       if (
         !prev ||
@@ -601,9 +667,10 @@ function csvCell(value) {
 }
 
 /** Ex GST stock/invoice sell for a published fitted price (fitted minus fitting, fee still inside). */
-function sellExclFromFitted(fittedIncl, settings) {
+function sellExclFromFitted(fittedIncl, settings, fittingIncl) {
   const s = normalizeSettings(settings);
-  const incl = Math.round(Number(fittedIncl) || 0) - s.fittingIncl;
+  const fitting = fittingIncl == null ? s.fittingIncl : Number(fittingIncl) || 0;
+  const incl = Math.round(Number(fittedIncl) || 0) - fitting;
   if (!(incl > 0)) return 0;
   const cents = Math.round(incl * 100);
   return (cents - Math.round((cents * 3) / 23)) / 100;
@@ -656,10 +723,15 @@ function matchPublishedCard(item, published) {
     const cardLoads = loadSpeedCodes(card.load);
     const loadOk = !loads.size || !cardLoads.size || [...loads].some((c) => cardLoads.has(c));
     if (!loadOk) continue;
+    const wantRunFlat = isRunFlat({ name: text, pattern: item.pattern, features: item.fitment });
     ranked.push({
       card,
       patternLen: pattern.length,
-      score: (explicit && explicit === cardBrand ? 5 : 1) + (pattern && hay.includes(pattern) ? 4 : 1) + (cardLoads.size && loads.size ? 2 : 0),
+      score:
+        (explicit && explicit === cardBrand ? 5 : 1) +
+        (pattern && hay.includes(pattern) ? 4 : 1) +
+        (cardLoads.size && loads.size ? 2 : 0) +
+        (Boolean(card.runFlat) === wantRunFlat ? 3 : 0),
       price: Number(card.price) || 0,
     });
   }
@@ -669,7 +741,12 @@ function matchPublishedCard(item, published) {
       return cardBrand && (explicit ? explicit === cardBrand : brands.has(cardBrand) || hay.includes(cardBrand));
     });
     if (brandCards.length && new Set(brandCards.map((c) => compactAlpha(c.brand))).size === 1) {
-      brandCards.sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+      const wantRunFlat = isRunFlat({ name: text, pattern: item.pattern, features: item.fitment });
+      brandCards.sort(
+        (a, b) =>
+          Number(Boolean(b.runFlat) === wantRunFlat) - Number(Boolean(a.runFlat) === wantRunFlat) ||
+          (Number(a.price) || 0) - (Number(b.price) || 0)
+      );
       return { ...brandCards[0], size: sizeKey };
     }
     return null;
@@ -685,7 +762,7 @@ function syncStockSellToWebsite(items, published, settings) {
     if (item?.category !== "tyre") continue;
     const card = matchPublishedCard(item, published);
     if (!card) continue;
-    const sell = sellExclFromFitted(card.price, settings);
+    const sell = sellExclFromFitted(card.price, settings, fittingForCard(card, card.size, settings));
     if (!(sell > 0) || Math.abs(sell - Number(item.sellPrice)) < 0.005) continue;
     item.sellPrice = sell;
     updated.push(item.partNumber || item.name);
@@ -741,6 +818,8 @@ function websiteChoices(published, query, settings, stockFor = () => 0) {
       tier: card.tier,
       special: Boolean(card.special),
       sellPrice: card.price,
+      fitting: fittingForCard(card, key, settings),
+      runFlat: Boolean(card.runFlat),
       supplierInStock: Boolean(card.inStock),
       workshopQty: stockFor(key, card.brand, card.pattern, card.load),
     }))
@@ -779,6 +858,9 @@ module.exports = {
   WEBSITE_BRANDS_PER_TIER,
   TIERS,
   normalizeSettings,
+  fittingInclFor,
+  fittingForCard,
+  isRunFlat,
   markupPctForCost,
   normalizeSizeQuery,
   sizeCmp,

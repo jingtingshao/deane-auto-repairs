@@ -726,9 +726,13 @@
           <form id="tyre-settings-form" class="report-form">
             <fieldset>
               <legend>Selling price</legend>
-              <p class="muted small">Sell price per tyre = supplier tyre cost ex GST × 1.15 GST × (1 + markup) + Tyrewise fee × 1.15 GST + fitting, rounded up to the dollar. The markup is on the tyre only and falls as cost rises so dear tyres stay sensible: under $100 → 40%, $100–$149 → 30%, $150–$199 → 25%, $200–$299 → 20%, $300–$399 → 18%, $400+ → 15%. Supplier specials count: the price follows the current special, and the weekly refresh moves it back up when the special ends. Publish after each refresh so the website keeps up. Brand tiers follow tyrehero.co.nz/brands. Size search on the website lists every priced brand/model for that size (use Brand to narrow). Popular-size summaries still pick a few Budget / Mid-range / Premium examples. If a Linglong price undercuts the cheapest Budget for that size, the website marks that Linglong quote Special.</p>
+              <p class="muted small">Sell price per tyre = supplier tyre cost ex GST × 1.15 GST × (1 + markup) + Tyrewise fee × 1.15 GST + fitting, rounded up to the dollar. Fitting is per tyre, incl GST: R16 and smaller, R17–R18, R19–R20, R21 and larger, or Run-flat. The markup is on the tyre only and falls as cost rises so dear tyres stay sensible: under $100 → 40%, $100–$149 → 30%, $150–$199 → 25%, $200–$299 → 20%, $300–$399 → 18%, $400+ → 15%. Supplier specials count: the price follows the current special, and the weekly refresh moves it back up when the special ends. Publish after each refresh so the website keeps up. Brand tiers follow tyrehero.co.nz/brands. Size search on the website lists every priced brand/model for that size (use Brand to narrow). Popular-size summaries still pick a few Budget / Mid-range / Premium examples. If a Linglong price undercuts the cheapest Budget for that size, the website marks that Linglong quote Special.</p>
               <div class="grid-2">
-                <label>Fitting per tyre (incl GST)<input id="tyre-fitting" type="number" min="0" max="500" step="1" required /></label>
+                <label>Fitting R16 and smaller (incl GST)<input id="tyre-fitting" type="number" min="0" max="500" step="1" required /></label>
+                <label>Fitting R17–R18 (incl GST)<input id="tyre-fitting-r17" type="number" min="0" max="500" step="1" required /></label>
+                <label>Fitting R19–R20 (incl GST)<input id="tyre-fitting-r19" type="number" min="0" max="500" step="1" required /></label>
+                <label>Fitting R21–R22 (incl GST)<input id="tyre-fitting-r21" type="number" min="0" max="500" step="1" required /></label>
+                <label>Fitting run-flat (incl GST)<input id="tyre-fitting-runflat" type="number" min="0" max="500" step="1" required /></label>
                 <label>Tyrewise fee
                   <select id="tyre-tyrewise">
                     <option value="yes">Add to price</option>
@@ -1368,12 +1372,12 @@
     <script src="calendar.js?v=20261120smsaddr"></script>
     <script src="jobs.js?v=20261019workmatch"></script>
     <script src="billing.js?v=20261219billsave"></script>
-    <script src="inventory.js?v=20261215website-tyre"></script>
+    <script src="inventory.js?v=20261220fitting"></script>
     <script src="reorder.js?v=20261208order"></script>
     <script src="supplier-invoices.js?v=20261128partmatch"></script>
     <script src="suppliers.js?v=20261123names"></script>
     <script src="parts-directory.js?v=20261021wreckers"></script>
-    <script src="tyre-prices.js?v=20261104tieredmarkup"></script>
+    <script src="tyre-prices.js?v=20261220fitting"></script>
     <script src="customers.js?v=20260906techcustomers"></script>
     <script src="referrals.js?v=20260906usedon"></script>
     <script src="cash-expenses.js?v=20261129details"></script>

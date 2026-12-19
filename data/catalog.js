@@ -122,20 +122,21 @@ function priceFromIncl(incl) {
  * Split a website fitted price into invoice lines that add back up to it:
  * the tyre, the Tyrewise fee, and fitting & balance.
  */
-function fittedInvoiceParts(fittedIncl, settings) {
+function fittedInvoiceParts(fittedIncl, settings, fittingIncl) {
   const tyrePrices = require("./tyre-prices");
   const s = tyrePrices.normalizeSettings(settings || {});
   const fitted = Math.round(Number(fittedIncl) || 0);
   if (!(fitted > 0)) return null;
-  const fittingIncl = s.fittingIncl > 0 ? round2(s.fittingIncl) : 0;
+  const fitting = fittingIncl == null ? s.fittingIncl : Number(fittingIncl);
+  const fittingInclAmt = fitting > 0 ? round2(fitting) : 0;
   const feeIncl = s.includeTyrewise ? round2(TYRE_STEWARDSHIP_EXCL * (1 + GST_RATE)) : 0;
-  const tyreIncl = round2(fitted - fittingIncl - feeIncl);
+  const tyreIncl = round2(fitted - fittingInclAmt - feeIncl);
   if (tyreIncl <= 0) return null;
   return {
     fittedIncl: fitted,
     tyre: priceFromIncl(tyreIncl),
     fee: feeIncl > 0 ? priceFromIncl(feeIncl) : null,
-    fitting: fittingIncl > 0 ? priceFromIncl(fittingIncl) : null,
+    fitting: fittingInclAmt > 0 ? priceFromIncl(fittingInclAmt) : null,
   };
 }
 

@@ -7,6 +7,7 @@ const {
   WEBSITE_BRANDS_PER_TIER,
   markupPctForCost,
   sellPrice,
+  fittingInclFor,
   websitePicks,
   buildPublic,
   diffWebsite,
@@ -41,6 +42,21 @@ const settings = { ...DEFAULT_SETTINGS };
   assert.strictEqual(
     sellPrice({ ...row({ brand: "Vitora", pattern: "Sportlife", cost_ex: 55.9 }), special: true, usual_ex: 96 }, settings),
     128
+  );
+
+  assert.strictEqual(fittingInclFor({ size: "205/55R16" }, settings), 30);
+  assert.strictEqual(fittingInclFor({ size: "225/45R17" }, settings), 30);
+  assert.strictEqual(fittingInclFor({ size: "235/55R18" }, settings), 30);
+  assert.strictEqual(fittingInclFor({ size: "255/50R19" }, settings), 35);
+  assert.strictEqual(fittingInclFor({ size: "255/45R20" }, settings), 35);
+  assert.strictEqual(fittingInclFor({ size: "255/40R21" }, settings), 45);
+  assert.strictEqual(fittingInclFor({ size: "285/40R22" }, settings), 45);
+  assert.strictEqual(fittingInclFor({ size: "255/50R19", pattern: "SportContact 5 SUV", variant: "SSR MOE" }, settings), 60);
+  // R19 fitting is $5 more than the old flat $30.
+  assert.strictEqual(sellPrice(row({ brand: "Michelin", pattern: "A", cost_ex: 250, size: "255/50R19" }), settings), 388);
+  assert.strictEqual(
+    sellPrice(row({ brand: "Michelin", pattern: "Primacy SSR", cost_ex: 250, size: "255/50R19" }), settings),
+    413
   );
 }
 

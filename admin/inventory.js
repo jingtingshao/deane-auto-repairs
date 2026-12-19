@@ -177,19 +177,39 @@
     };
   }
 
+  function rimInches(text) {
+    const m = /R(\d{2}(?:\.\d+)?)/i.exec(String(text || "")) || /\b\d{3}\/?\d{2}R?(\d{2})\b/i.exec(String(text || ""));
+    return m ? Number(m[1]) : null;
+  }
+
+  function isRunFlatText(text) {
+    return /\b(RUN[\s-]?FLATS?|RUNFLAT|SSR|ROF|RFT|ZP|ZPS|SELF[\s-]?SUPPORTING)\b/i.test(String(text || ""));
+  }
+
+  function fittingForStock(settings, text) {
+    const s = settings || {};
+    if (isRunFlatText(text)) return Number(s.fittingRunFlat ?? 60);
+    const rim = rimInches(text);
+    if (rim == null || rim <= 16) return Number(s.fittingIncl ?? 30);
+    if (rim <= 18) return Number(s.fittingR17R18 ?? 30);
+    if (rim <= 20) return Number(s.fittingR19R20 ?? 35);
+    return Number(s.fittingR21R22 ?? 45);
+  }
+
   /** Same as the website: tyre × 1.15 × (1 + markup) + stewardship × 1.15 + fitting, rounded up; less fitting. */
-  function tyreRetail(tyreCost, stewardship) {
+  function tyreRetail(tyreCost, stewardship, stockText) {
     const p = tyrePricing || {};
-    const s = p.settings || { fittingIncl: 30, includeTyrewise: true };
+    const s = p.settings || { fittingIncl: 30, fittingR17R18: 30, fittingR19R20: 35, fittingR21R22: 45, fittingRunFlat: 60, includeTyrewise: true };
     const bands = p.markupBands || [{ minCost: 0, pct: 40 }];
     const tyre = Number(tyreCost) || 0;
     if (!(tyre > 0)) return null;
     const fee = s.includeTyrewise ? (Number(stewardship) > 0 ? Number(stewardship) : Number(p.defaultStewardshipEx) || 6.65) : 0;
     const pct = (bands.find((b) => tyre >= b.minCost) || bands[bands.length - 1]).pct;
-    const fitted = Math.ceil(tyre * 1.15 * (1 + pct / 100) + fee * 1.15 + Number(s.fittingIncl || 0));
-    const incl = fitted - Number(s.fittingIncl || 0);
+    const fitting = fittingForStock(s, stockText);
+    const fitted = Math.ceil(tyre * 1.15 * (1 + pct / 100) + fee * 1.15 + fitting);
+    const incl = fitted - fitting;
     const cents = Math.round(incl * 100);
-    return { tyre, fee, pct, fitting: Number(s.fittingIncl || 0), fitted, incl, sell: (cents - Math.round((cents * 3) / 23)) / 100 };
+    return { tyre, fee, pct, fitting, fitted, incl, sell: (cents - Math.round((cents * 3) / 23)) / 100 };
   }
 
   function tyreGuideText(t, sell) {
@@ -519,9 +539,10 @@
   /** Tyre retail for the stock editor, or null when the line is not a tyre. */
   function editorTyre() {
     if (form?.elements?.category?.value !== "tyre") return null;
+    const stockText = `${form.elements.name?.value || ""} ${form.elements.fitment?.value || ""}`;
     return editorSplitOpen()
-      ? tyreRetail(form.elements.tyrePrice.value, form.elements.stewardshipFee.value)
-      : tyreRetail(form.elements.costPrice.value, 0);
+      ? tyreRetail(form.elements.tyrePrice.value, form.elements.stewardshipFee.value, stockText)
+      : tyreRetail(form.elements.costPrice.value, 0, stockText);
   }
 
   function editorSuggestedSell() {
@@ -531,9 +552,10 @@
 
   function receiveTyre() {
     if (receiveForm?.elements?.category?.value !== "tyre") return null;
+    const stockText = `${receiveForm.elements.name?.value || ""} ${receiveForm.elements.fitment?.value || ""}`;
     return receiveSplitOpen()
-      ? tyreRetail(receiveForm.elements.tyrePrice.value, receiveForm.elements.stewardshipFee.value)
-      : tyreRetail(receiveShelfCost(), 0);
+      ? tyreRetail(receiveForm.elements.tyrePrice.value, receiveForm.elements.stewardshipFee.value, stockText)
+      : tyreRetail(receiveShelfCost(), 0, stockText);
   }
 
   function receiveSuggestedSell() {
