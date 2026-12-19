@@ -306,7 +306,7 @@ function runBackupIsolated({ dataDir, uploadsDir, reason = "manual" }) {
   });
 }
 
-function startBackupScheduler({ dataDir, uploadsDir }) {
+function startBackupScheduler({ dataDir, uploadsDir, beforeBackup }) {
   // A local copy of the server would upload its own (test) data and push real backups out of the folder.
   if (!process.env.RENDER) {
     console.log("Google Drive backup: daily schedule only runs on Render");
@@ -334,6 +334,7 @@ function startBackupScheduler({ dataDir, uploadsDir }) {
     }
     running = true;
     try {
+      if (typeof beforeBackup === "function") beforeBackup();
       const result = await runBackupIsolated({ dataDir, uploadsDir, reason: "scheduled" });
       console.log(`Google Drive backup ok: ${result.fileName}`);
     } catch (err) {

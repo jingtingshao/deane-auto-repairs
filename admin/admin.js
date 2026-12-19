@@ -488,7 +488,8 @@ window.DeaneAdmin = {
       timer = null;
       if (!isReady()) return;
       if (inflight) await inflight;
-      else await run();
+      if (!isReady()) return;
+      await run();
     }
 
     function cancel() {

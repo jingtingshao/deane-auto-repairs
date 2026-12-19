@@ -1,0 +1,30 @@
+---
+description: Deane Auto Repairs — required lines in every ad / social copy (小红书, Facebook, etc.)
+alwaysApply: true
+---
+
+# Ad / social copy — website line
+
+From 5 Nov 2026: every advertising or social media post written for Deane Auto Repairs (小红书, Facebook, Instagram, flyers, etc.) must include these two lines in the contact block, right after phone / hours:
+
+```
+🌐 www.deaneauto.co.nz
+在线自助查询轮胎价格，方便快捷！
+```
+
+- Keep the wording exactly as above for Chinese copy
+- For English copy use: `🌐 www.deaneauto.co.nz — check tyre prices online, quick and easy!`
+- Still include the standard business details (name, (Next to BP Petrol Station), 63 Hayr Road, Mt Roskill, phone 0800 625 9827, hours Mon–Sat 9:30am–5:00pm)
+- Hours line: do **not** add "Sunday closed" / "周日休息" in ad copy or reels
+- Suburb is **Mt Roskill** (matches `data/business.js`, posters and business cards). Do not use "Three Kings" in ad copy; hashtag `#MtRoskill`, not `#ThreeKings`
+
+Example contact block:
+
+```
+📍 Deane Auto Repairs（BP 加油站旁边）
+63 Hayr Road, Mt Roskill, Auckland
+📞 0800 625 9827
+🕘 周一至周六 9:30am – 5:00pm
+🌐 www.deaneauto.co.nz
+在线自助查询轮胎价格，方便快捷！
+```

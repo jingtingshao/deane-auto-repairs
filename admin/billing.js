@@ -291,6 +291,7 @@ async function createFromJob(job, kind) {
 async function openUnsavedDoc(doc) {
   await loadCustomerDirectory();
   currentBill = doc;
+  billSaveSeq = Number(currentBill.saveSeq) || 0;
   listKind = currentBill.kind === "invoice" ? "invoice" : "quote";
   Admin.setSection(listKind === "invoice" ? "invoices" : "quotes");
   updateListChrome();
@@ -955,6 +956,7 @@ async function openDoc(id) {
     loadCustomerDirectory(),
   ]);
   currentBill = doc;
+  billSaveSeq = Number(currentBill.saveSeq) || 0;
   listKind = currentBill.kind === "invoice" ? "invoice" : "quote";
   Admin.setSection(listKind === "invoice" ? "invoices" : "quotes");
   updateListChrome();
@@ -2015,12 +2017,24 @@ function addPaymentRow(amount, note) {
   return true;
 }
 
-async function saveBill(opts = {}) {
+let billEditGen = 0;
+let billSaveSeq = 0;
+let billSaveChain = Promise.resolve();
+
+function nextBillSaveSeq() {
+  const stored = Number(currentBill?.saveSeq) || 0;
+  billSaveSeq = Math.max(billSaveSeq, stored) + 1;
+  return billSaveSeq;
+}
+
+async function saveBillOnce(opts = {}) {
   if (!currentBill) return null;
   if (currentBill.status === "void") {
     throw new Error("This document has been voided.");
   }
+  const genAtStart = billEditGen;
   const payload = collectBill();
+  payload.saveSeq = nextBillSaveSeq();
   const hasCustomer = Boolean(
     payload.customerId ||
       String(payload.customerName || "").trim() ||
@@ -2048,18 +2062,44 @@ async function saveBill(opts = {}) {
     // New invoice may have created/updated a customer — refresh on next open.
     customerDirectoryLoadedAt = 0;
   }
-  if (opts.refresh !== false) fillForm(currentBill);
+  const stale = payload.saveSeq < (Number(currentBill?.saveSeq) || 0);
+  billSaveSeq = Math.max(billSaveSeq, Number(currentBill?.saveSeq) || 0);
+  const editedDuringSave = stale || billEditGen !== genAtStart;
+  if (opts.refresh !== false && !editedDuringSave) fillForm(currentBill);
   updateActionButtons();
   const msg =
     opts.autosave
-      ? "Autosaved"
+      ? editedDuringSave
+        ? "Still editing — saving again"
+        : "Autosaved"
       : currentBill.kind === "quote" && currentBill.status === "sent"
         ? "Saved — send email again if the customer needs the update"
         : currentBill.number
           ? `Saved ${currentBill.number}`
           : "Saved";
   Admin.showBillingStatus(msg);
-  return currentBill;
+  if (editedDuringSave && opts.autosave) billAutosave.schedule();
+  return { doc: currentBill, editedDuringSave };
+}
+
+async function saveBill(opts = {}) {
+  const run = async () => {
+    const untilClean = Boolean(opts.untilClean) || (!opts.autosave && opts.refresh !== false);
+    let last = null;
+    for (let pass = 0; pass < 8; pass += 1) {
+      last = await saveBillOnce(opts);
+      if (!untilClean || !last?.editedDuringSave) break;
+    }
+    return last?.doc || currentBill;
+  };
+  const pending = billSaveChain.then(run, run);
+  billSaveChain = pending.catch(() => {});
+  return pending;
+}
+
+async function saveBillLatest() {
+  billAutosave.cancel();
+  return saveBill({ untilClean: true });
 }
 
 const billAutosave = Admin.createAutosave({
@@ -2082,6 +2122,7 @@ const billAutosave = Admin.createAutosave({
 });
 
 function scheduleBillAutosave() {
+  billEditGen += 1;
   billAutosave.schedule();
 }
 
@@ -2275,10 +2316,16 @@ document.getElementById("btn-add-line").addEventListener("click", () => {
 });
 
 document.getElementById("btn-billing-save").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-billing-save");
   try {
-    await saveBill();
+    if (btn) btn.disabled = true;
+    Admin.showBillingStatus("Saving…");
+    await saveBillLatest();
   } catch (err) {
     alert(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+    updateActionButtons();
   }
 });
 
@@ -2307,7 +2354,8 @@ document.getElementById("btn-billing-preview")?.addEventListener("click", async 
   const btn = document.getElementById("btn-billing-preview");
   try {
     if (btn) btn.disabled = true;
-    await saveBill();
+    Admin.showBillingStatus("Saving…");
+    await saveBillLatest();
     const doc = currentBill;
     if (!doc?.id || doc.status === "void") {
       throw new Error("Save this invoice or quote first.");
@@ -2332,7 +2380,8 @@ document.getElementById("btn-billing-preview")?.addEventListener("click", async 
 document.getElementById("btn-billing-email").addEventListener("click", async () => {
   const btn = document.getElementById("btn-billing-email");
   try {
-    await saveBill();
+    Admin.showBillingStatus("Saving…");
+    await saveBillLatest();
     if (!currentBill.customerEmail) {
       throw new Error("Add the customer email first.");
     }

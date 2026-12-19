@@ -68,7 +68,13 @@ const {
   reviewQrPngBuffer,
   reviewConfigured,
 } = require("./data/google-review");
-const { readJsonArray, writeJsonArray } = require("./data/json-store");
+const {
+  readJsonArray,
+  writeJsonArray,
+  flushJsonStoresSync,
+  beginJsonWriteBatch,
+  endJsonWriteBatch,
+} = require("./data/json-store");
 const deviceAuth = require("./data/device-auth");
 const { blockedStaticPath, safeUploadPath, UPLOAD_EXTS } = require("./data/static-guard");
 const {
@@ -5584,6 +5590,44 @@ const app = express();
 app.set("trust proxy", 1);
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: false }));
+app.use((req, res, next) => {
+  beginJsonWriteBatch();
+  let finished = false;
+  const finishBatch = () => {
+    if (finished) return;
+    finished = true;
+    try {
+      endJsonWriteBatch();
+    } catch (err) {
+      console.error("Could not save workshop data:", err);
+    }
+  };
+  const origEnd = res.end;
+  res.end = function patchedEnd(...args) {
+    if (!finished) {
+      try {
+        endJsonWriteBatch();
+        finished = true;
+      } catch (err) {
+        finished = true;
+        console.error("Could not save workshop data:", err);
+        if (!res.headersSent) {
+          res.statusCode = 500;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          return origEnd.call(
+            this,
+            JSON.stringify({
+              error: err.message || "Could not save.",
+            })
+          );
+        }
+      }
+    }
+    return origEnd.apply(this, args);
+  };
+  res.on("close", finishBatch);
+  next();
+});
 
 const NOINDEX_PREFIXES = ["/r", "/b", "/report", "/billing", "/uploads", "/admin", "/tech", "/api"];
 
@@ -5680,7 +5724,17 @@ app.use(
   })
 );
 app.use("/report", express.static(path.join(ROOT, "report"), { dotfiles: "deny" }));
-app.use("/billing", express.static(path.join(ROOT, "billing"), { dotfiles: "deny" }));
+app.use(
+  "/billing",
+  express.static(path.join(ROOT, "billing"), {
+    etag: false,
+    lastModified: false,
+    dotfiles: "deny",
+    setHeaders(res) {
+      res.setHeader("Cache-Control", "no-store");
+    },
+  })
+);
 
 const TYRES_PAGE_FILE = path.join(ROOT, "tyres", "index.html");
 const POPULAR_TYRES_BLOCK = /([ \t]*)<!-- popular-tyre-sizes -->[\s\S]*?<!-- \/popular-tyre-sizes -->/;
@@ -6913,6 +6967,7 @@ app.get("/api/admin/backup-status", requireOwnerAdmin, (_req, res) => {
 app.get("/api/admin/backup.zip", requireOwnerAdmin, async (_req, res) => {
   let zipPath = "";
   try {
+    flushJsonStoresSync();
     const { includePhotos } = driveBackup.getConfig();
     const zip = await driveBackup.zipWorkshopData({
       dataDir: DATA_DIR,
@@ -6947,6 +7002,7 @@ app.get("/api/admin/backup.zip", requireOwnerAdmin, async (_req, res) => {
 
 app.post("/api/admin/backup", requireOwnerAdmin, async (_req, res) => {
   try {
+    flushJsonStoresSync();
     const result = await driveBackup.runBackupIsolated({
       dataDir: DATA_DIR,
       uploadsDir: UPLOADS_DIR,
@@ -8146,6 +8202,26 @@ app.post("/api/billing", requireAdmin, (req, res) => {
   const lines = normalizeLines(
     bodyLines && bodyLines.length ? bodyLines : catalog.cloneLines(preset.lines)
   );
+  const createDiscountIncl = catalog.normalizeDiscountIncl(
+    req.body?.discountIncl,
+    catalog.computeTotals(lines).linesTotalIncl
+  );
+  if (preset.kind === "invoice") {
+    const createTotals = catalog.computeTotals(lines, createDiscountIncl);
+    const createPayment = normalizeInvoicePayment(
+      { kind: "invoice", payments: [], referralCreditsApplied: [] },
+      req.body || {},
+      createTotals
+    );
+    const maxCash = catalog.round2(
+      Math.max(0, createTotals.totalIncl - createPayment.referralCreditTotal)
+    );
+    if (createPayment.amountPaid > maxCash + 0.009) {
+      return res.status(400).json({
+        error: `Payment cannot exceed invoice total minus referral credits ($${maxCash.toFixed(2)}).`,
+      });
+    }
+  }
   const doc = {
     id: randomUUID(),
     kind: preset.kind,
@@ -8183,10 +8259,7 @@ app.post("/api/billing", requireAdmin, (req, res) => {
     notes: String(req.body?.notes || "").trim(),
     internalNotes: cleanInternalNotes(req.body?.internalNotes),
     lines,
-    discountIncl: catalog.normalizeDiscountIncl(
-      req.body?.discountIncl,
-      catalog.computeTotals(lines).linesTotalIncl
-    ),
+    discountIncl: createDiscountIncl,
     discountNote: catalog.normalizeDiscountNote(req.body?.discountNote),
     acceptToken: preset.kind === "quote" ? newAcceptToken() : "",
     viewToken: newViewToken(),
@@ -8196,6 +8269,7 @@ app.post("/api/billing", requireAdmin, (req, res) => {
     lastEmailedAt: "",
     lastEmailedTo: "",
     history: [],
+    saveSeq: Math.max(1, Number(req.body?.saveSeq) || 1),
     ...(preset.kind === "invoice" ? emptyPaymentFields() : {}),
   };
   if (!(doc.discountIncl > 0)) doc.discountNote = "";
@@ -8204,6 +8278,23 @@ app.post("/api/billing", requireAdmin, (req, res) => {
     summary: doc.kind === "invoice" ? "Invoice created" : "Quote created",
     amount: catalog.computeDocTotals(doc).totalIncl,
   });
+  if (doc.kind === "invoice") {
+    const totals = catalog.computeDocTotals(doc);
+    const payment = normalizeInvoicePayment(doc, req.body || {}, totals);
+    doc.payments = payment.payments;
+    doc.paymentStatus = payment.paymentStatus;
+    doc.amountPaid = payment.amountPaid;
+    doc.paidAt = payment.paidAt;
+    doc.paymentNote = payment.paymentNote;
+    for (const row of payment.payments) {
+      appendHistory(doc, {
+        type: "payment",
+        summary: "Payment received",
+        detail: row.note || "",
+        amount: row.amount,
+      });
+    }
+  }
 
   docs.push(doc);
   if (linkJob) {
@@ -8272,6 +8363,7 @@ app.get("/api/billing/:id", (req, res) => {
     }
   }
 
+  res.setHeader("Cache-Control", "no-store");
   res.json(withBillingTotals(doc, isAdmin));
 });
 
@@ -8294,6 +8386,11 @@ app.put("/api/billing/:id", requireAdmin, requireCurrentBillingIfTech, (req, res
   }
 
   const body = req.body || {};
+  const incomingSaveSeq = Number(body.saveSeq);
+  const currentSaveSeq = Number(current.saveSeq) || 0;
+  if (Number.isFinite(incomingSaveSeq) && incomingSaveSeq > 0 && incomingSaveSeq < currentSaveSeq) {
+    return res.json(withBillingTotals(current, true));
+  }
   let snapshot;
   try {
     snapshot = requireCustomerSnapshot(
@@ -8357,6 +8454,10 @@ app.put("/api/billing/:id", requireAdmin, requireCurrentBillingIfTech, (req, res
       current.kind === "invoice" && body.wofExpiry != null
         ? isoDateOnly(body.wofExpiry)
         : current.wofExpiry || "",
+    saveSeq:
+      Number.isFinite(incomingSaveSeq) && incomingSaveSeq > 0
+        ? incomingSaveSeq
+        : currentSaveSeq,
     updatedAt: nowIso(),
   };
 
@@ -11247,6 +11348,7 @@ app.get("/r/:id", (req, res) => {
 });
 
 app.get("/b/:id", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   res.sendFile(path.join(ROOT, "billing", "index.html"));
 });
 
@@ -12647,7 +12749,11 @@ app.listen(PORT, "0.0.0.0", () => {
       ? `WebSMS: ready${String(process.env.WEBSMS_SANDBOX || "").toLowerCase() === "true" ? " (sandbox)" : ""}`
       : "WebSMS: not configured — add WEBSMS_CLIENT_ID / WEBSMS_CLIENT_SECRET for SMS reminders"
   );
-  driveBackup.startBackupScheduler({ dataDir: DATA_DIR, uploadsDir: UPLOADS_DIR });
+  driveBackup.startBackupScheduler({
+    dataDir: DATA_DIR,
+    uploadsDir: UPLOADS_DIR,
+    beforeBackup: flushJsonStoresSync,
+  });
   startTyrePriceReminderScheduler();
   const techNames = Object.keys(TECH_USERS);
   console.log(
