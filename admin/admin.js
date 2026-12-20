@@ -237,6 +237,7 @@ function setSection(name) {
   const suppliersSection = document.getElementById("suppliers-section");
   const partsGuideSection = document.getElementById("parts-guide-section");
   const batteryFinderSection = document.getElementById("battery-finder-section");
+  const filterFinderSection = document.getElementById("filter-finder-section");
   const reorderSection = document.getElementById("reorder-section");
   const stockSection = document.getElementById("stock-section");
   const tyrePricesSection = document.getElementById("tyre-prices-section");
@@ -256,6 +257,7 @@ function setSection(name) {
   if (suppliersSection) suppliersSection.hidden = name !== "suppliers";
   if (partsGuideSection) partsGuideSection.hidden = name !== "parts_guide";
   if (batteryFinderSection) batteryFinderSection.hidden = name !== "battery_finder";
+  if (filterFinderSection) filterFinderSection.hidden = name !== "filter_finder";
   if (reorderSection) reorderSection.hidden = name !== "reorder";
   if (stockSection) stockSection.hidden = name !== "stock";
   if (tyrePricesSection) tyrePricesSection.hidden = name !== "tyre_prices";
@@ -266,6 +268,7 @@ function setSection(name) {
       name === "suppliers" ||
       name === "parts_guide" ||
       name === "battery_finder" ||
+      name === "filter_finder" ||
       name === "reorder" ||
       name === "stock" ||
       name === "tyre_prices" ||
@@ -294,6 +297,7 @@ function setSection(name) {
     suppliers: "nav-suppliers",
     parts_guide: "nav-parts-guide",
     battery_finder: "nav-battery",
+    filter_finder: "nav-filter",
     reorder: "nav-reorder",
     stock: "nav-stock",
     tyre_prices: "nav-tyre-prices",
@@ -341,6 +345,11 @@ function setSection(name) {
     setOverline("BATTERY");
     viewTitle.textContent = "Find the right battery";
     window.DeaneBatteryFinder?.show?.();
+  }
+  if (name === "filter_finder") {
+    setOverline("FILTER");
+    viewTitle.textContent = "Find the right filters";
+    window.DeaneFilterFinder?.show?.();
   }
   if (name === "reorder") {
     setOverline("TO ORDER");
@@ -939,6 +948,10 @@ document.getElementById("nav-parts-guide")?.addEventListener("click", () => {
 
 document.getElementById("nav-battery")?.addEventListener("click", () => {
   setSection("battery_finder");
+});
+
+document.getElementById("nav-filter")?.addEventListener("click", () => {
+  setSection("filter_finder");
 });
 
 document.getElementById("nav-reorder")?.addEventListener("click", () => {

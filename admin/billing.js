@@ -764,6 +764,7 @@ function applyBillingPlateHit(hit) {
   const plate = String(hit.vehicle.registration || "").toUpperCase();
   setBillingPlateStatus(`${name} · ${plate}`, true);
   scheduleBillAutosave();
+  refreshBillingFilterLookup();
 }
 
 function onBillingPlateFindInput() {
@@ -806,6 +807,7 @@ function onBillingPlateFindInput() {
     applyBillingPlateHit(chosen);
     return;
   }
+  if (q.length >= 5) refreshBillingFilterLookup();
   if (hits.length > 1) {
     setBillingPlateStatus(`${hits.length} matches — keep typing the plate`);
     return;
@@ -847,6 +849,7 @@ function syncBillingPartyFields() {
   } else {
     setBillingPlateStatus("");
   }
+  refreshBillingFilterLookup();
 }
 
 function refreshBillingPartySelects(doc = currentBill) {
@@ -1117,6 +1120,7 @@ function fillForm(doc) {
   } finally {
     fillingBillForm = false;
   }
+  refreshBillingFilterLookup();
 }
 
 function formatHistoryWhen(iso) {
@@ -2653,6 +2657,137 @@ function syncTyreFitQty(tyreLine) {
 let serviceStockRows = null;
 let serviceStockDismissed = false;
 let serviceStockOptionsReady = false;
+let billingFilterLookup = null;
+let billingFilterPlate = "";
+let billingFilterVehicleId = "";
+let billingFilterSeq = 0;
+let billingFilterBusy = false;
+
+function billingPlateNow() {
+  const typed = String(document.getElementById("billing-plate-find")?.value || "").trim();
+  const saved = String(billingInput("registration")?.value || currentBill?.registration || "").trim();
+  return (typed || saved).toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function billingFilterHtml(result) {
+  if (!result) return "";
+  const vehicles = result.vehicles || [];
+  const selected =
+    vehicles.find((row) => row.id === (result.selectedId || billingFilterVehicleId)) ||
+    (vehicles.length === 1 ? vehicles[0] : null);
+  const picker =
+    vehicles.length > 1
+      ? `<div class="parts-guide-filters">${vehicles
+          .map((row) => {
+            const active = row.id === (selected?.id || "") ? " active" : "";
+            return `<button type="button" class="ghost${active}" data-billing-filter-vehicle="${Admin.escapeAttr(
+              row.id
+            )}">${Admin.escapeHtml(row.label || row.model || "Vehicle")}</button>`;
+          })
+          .join("")}</div>`
+      : "";
+  if (!selected) {
+    return `<h3>Filters for ${Admin.escapeHtml(result.plate)}</h3>${picker}<p class="muted small">Pick the year and engine that match this car.</p>`;
+  }
+  const oil = (selected.oil || [])
+    .map((row) => {
+      const stock = (row.stock || [])
+        .map((hit) => `${hit.partNumber || hit.name} (${hit.supplier || "stock"}, ${Number(hit.qtyOnHand) || 0} on hand)`)
+        .join("; ");
+      return `Ryco ${row.ryco}${row.grade ? ` ${row.grade}` : ""}${stock ? ` → ${stock}` : " → no matching oil filter in stock"}`;
+    })
+    .join("<br>");
+  const air = (selected.air || [])
+    .map((row) => {
+      const my = row.my2016 ? `My2016 ${row.my2016}` : "My2016 no match yet";
+      const qty = row.stock ? `${Number(row.stock.qtyOnHand) || 0} in stock` : "";
+      return `Ryco ${row.ryco || "—"} · ${my}${qty ? ` · ${qty}` : ""}`;
+    })
+    .join("<br>");
+  const cabin = selected.cabinNotFitted
+    ? "Not fitted"
+    : (selected.cabin || [])
+        .map((row) => {
+          const my = row.my2016 ? `My2016 ${row.my2016}` : "My2016 no match yet";
+          const qty = row.stock ? `${Number(row.stock.qtyOnHand) || 0} in stock` : "";
+          return `Ryco ${row.ryco || "—"} · ${my}${qty ? ` · ${qty}` : ""}`;
+        })
+        .join("<br>") || "Ryco has no cabin filter listed.";
+  return `<h3>Filters for ${Admin.escapeHtml(result.plate)}</h3>
+    <p class="muted small">${Admin.escapeHtml(selected.label || "")}</p>
+    ${picker}
+    <p><strong>Oil filter</strong><br>${oil || "Ryco has no oil filter listed."}</p>
+    <p><strong>Air filter</strong><br>${air || "Ryco has no air filter listed."}</p>
+    <p><strong>Cabin filter</strong><br>${cabin}</p>
+    <p class="muted small">Engine-oil litres stay manual. Ryco does not list them.</p>`;
+}
+
+function preselectBillingOilFilter(result) {
+  const select = document.getElementById("billing-service-filter");
+  if (!select || select.value) return;
+  const hits = result?.oilStock || [];
+  const match = hits.find((row) => Number(row.qtyOnHand) > 0) || hits[0];
+  if (match?.id && [...select.options].some((opt) => opt.value === match.id)) {
+    select.value = match.id;
+  }
+}
+
+function renderBillingFilterLookup(message, bad) {
+  const panel = document.getElementById("billing-filter-lookup");
+  if (!panel) return;
+  if (message) {
+    panel.hidden = false;
+    panel.innerHTML = `<p class="${bad ? "status-line error" : "muted small"}">${Admin.escapeHtml(message)}</p>`;
+    return;
+  }
+  if (!billingFilterLookup) {
+    panel.hidden = true;
+    panel.innerHTML = "";
+    return;
+  }
+  panel.hidden = false;
+  panel.innerHTML = billingFilterHtml(billingFilterLookup);
+  preselectBillingOilFilter(billingFilterLookup);
+}
+
+async function refreshBillingFilterLookup(vehicleId) {
+  const panel = document.getElementById("billing-filter-lookup");
+  if (!panel) return;
+  const plate = billingPlateNow();
+  if (!plate || plate.length < 3) {
+    billingFilterLookup = null;
+    billingFilterPlate = "";
+    billingFilterVehicleId = "";
+    renderBillingFilterLookup();
+    return;
+  }
+  const nextVehicle = String(vehicleId || billingFilterVehicleId || "");
+  if (billingFilterLookup && billingFilterPlate === plate && (!nextVehicle || billingFilterLookup.selectedId === nextVehicle)) {
+    renderBillingFilterLookup();
+    return;
+  }
+  if (billingFilterBusy && billingFilterPlate === plate && !vehicleId) return;
+  const seq = ++billingFilterSeq;
+  billingFilterPlate = plate;
+  billingFilterBusy = true;
+  renderBillingFilterLookup("Looking up Ryco filters for this plate…");
+  try {
+    const query = nextVehicle
+      ? `/api/filter-lookup?plate=${encodeURIComponent(plate)}&vehicleId=${encodeURIComponent(nextVehicle)}`
+      : `/api/filter-lookup?plate=${encodeURIComponent(plate)}`;
+    const result = await Admin.api(query);
+    if (seq !== billingFilterSeq) return;
+    billingFilterLookup = result;
+    billingFilterVehicleId = result.selectedId || nextVehicle;
+    renderBillingFilterLookup();
+  } catch (err) {
+    if (seq !== billingFilterSeq) return;
+    billingFilterLookup = null;
+    renderBillingFilterLookup(err.message || "Could not look up filters for that plate.", true);
+  } finally {
+    if (seq === billingFilterSeq) billingFilterBusy = false;
+  }
+}
 
 function stockUseLabel(item) {
   const name = String(item?.name || "").trim();
@@ -2737,6 +2872,7 @@ async function refreshServiceStockPrompt() {
   if (litresField) litresField.hidden = !needOil;
   if (filterField) filterField.hidden = !needFilter;
   panel.hidden = false;
+  preselectBillingOilFilter(billingFilterLookup);
 }
 
 function includedStockLine(item, qty) {
@@ -2965,6 +3101,14 @@ billingTyreSearch?.addEventListener("input", () => {
   billingTyreTimer = setTimeout(runBillingTyreSearch, 220);
 });
 billingTyreSearch?.addEventListener("search", runBillingTyreSearch);
+
+document.getElementById("billing-filter-lookup")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-billing-filter-vehicle]");
+  if (!button) return;
+  billingFilterVehicleId = button.dataset.billingFilterVehicle || "";
+  billingFilterLookup = null;
+  refreshBillingFilterLookup(billingFilterVehicleId);
+});
 
 document.getElementById("billing-service-stock-add")?.addEventListener("click", () => {
   addServiceStockLines();

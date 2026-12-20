@@ -47,6 +47,7 @@ const jobsLib = require("./data/jobs");
 const inventoryLib = require("./data/inventory");
 const aaBatteries = require("./data/aa-batteries");
 const batteryLookup = require("./data/battery-lookup");
+const filterLookup = require("./data/filter-lookup");
 const vitoraTyres = require("./data/vitora-tyres");
 const my2016SparkPlugs = require("./data/my2016-spark-plugs");
 const my2016Filters = require("./data/my2016-filters");
@@ -11512,6 +11513,18 @@ app.post("/api/reorder/clear", requireOwnerAdmin, (req, res) => {
 app.get("/api/battery-lookup", requireAdmin, async (req, res) => {
   try {
     const result = await batteryLookup.lookupPlate(req.query.plate, {
+      vehicleId: req.query.vehicleId,
+      items: readInventoryItems(),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 502).json({ error: err.message || "Could not look up that plate." });
+  }
+});
+
+app.get("/api/filter-lookup", requireAdmin, async (req, res) => {
+  try {
+    const result = await filterLookup.lookupPlate(req.query.plate, {
       vehicleId: req.query.vehicleId,
       items: readInventoryItems(),
     });
