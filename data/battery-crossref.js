@@ -21,10 +21,21 @@ const MAP = {
   "22NF": "2134N",
   "22NFLS": "2134N",
   NS60S: "2135N",
+  NS60: "2135N",
+  NS60R: "2135N",
+  NS60A: "2135N",
+  NS60APP: "2135N",
+  "55B24R": "2135N",
   "55B24RS": "2135N",
+  "46B24R": "2135N",
   "46B24RS": "2135N",
   NS60LS: "2136N",
+  NS60L: "2136N",
+  NS60AL: "2136N",
+  NS60ALPP: "2136N",
+  "55B24L": "2136N",
   "55B24LS": "2136N",
+  "46B24L": "2136N",
   "46B24LS": "2136N",
   "57": "2541",
   "22FR": "2541",
@@ -147,6 +158,7 @@ function baseKey(part) {
   key = key.replace(/^(MF|SMF|CMF)/, "");
   key = key.replace(/(MF|SMF)$/, "");
   key = key.replace(/\/(15|17)$/, "");
+  key = key.replace(/SC$/, "");
   return key;
 }
 
