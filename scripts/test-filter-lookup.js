@@ -5,7 +5,7 @@
 const assert = require("assert");
 const { airPartFor, cabinPartFor, demioAirPart } = require("../data/my2016-filter-crossref");
 const { oilFilterMatches, lookupPlate, clearCache } = require("../data/filter-lookup");
-const { killBrowser } = require("../data/ryco-browser");
+const { killBrowser } = require("../data/repco-navigator");
 
 assert.strictEqual(airPartFor("A456"), "S107");
 assert.strictEqual(airPartFor("A1822"), "");

@@ -89,6 +89,19 @@
     const cabinExtra = selected.cabinNotFitted
       ? `<p>This car was not fitted with a cabin filter.</p>`
       : "";
+    const oilGrade = selected.oilGrade || last.oilGrade || "";
+    const oilLitres = Number(selected.oilLitres || last.oilLitres) || 0;
+    const otherGrades = (selected.oilGrades || last.oilGrades || []).filter((grade) => grade && grade !== oilGrade);
+    const oilCard = `<article class="parts-guide-card filter-finder-card"><h2>Engine oil</h2>
+        <p><strong>${Admin.escapeHtml(oilGrade || "Grade not listed")}</strong>${
+          oilLitres ? ` · ${Admin.escapeHtml(String(oilLitres))} L with filter` : ""
+        }</p>
+        ${
+          otherGrades.length
+            ? `<p class="muted small">Also listed: ${Admin.escapeHtml(otherGrades.join(", "))}</p>`
+            : ""
+        }
+      </article>`;
     resultEl.innerHTML = `
       <article class="parts-guide-card filter-finder-vehicle">
         <p class="muted small">${Admin.escapeHtml(last.plate)}</p>
@@ -98,11 +111,12 @@
       </article>
       ${picker}
       <div class="filter-finder-list">
+        ${oilCard}
         ${filterCard("Oil filter", selected.oil)}
         ${filterCard("Air filter", selected.air)}
         ${filterCard("Cabin filter", selected.cabin, cabinExtra)}
       </div>
-      <p class="muted small">Ryco does not list engine-oil litres. Confirm the old filter before fitting. Japanese imports often differ from the catalogue.</p>`;
+      <p class="muted small">Confirm the old filter before fitting. Japanese imports often differ from the catalogue.</p>`;
   }
 
   async function search(event) {
@@ -112,7 +126,7 @@
       showStatus("Enter the registration.", true);
       return;
     }
-    showStatus("Looking up the plate on Ryco…");
+    showStatus("Looking up the plate on Navigator Pro…");
     if (resultEl) resultEl.innerHTML = "";
     try {
       last = await Admin.api(`/api/filter-lookup?plate=${encodeURIComponent(plate)}`);

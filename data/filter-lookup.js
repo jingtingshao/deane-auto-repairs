@@ -1,9 +1,9 @@
-/** Plate → Ryco oil / air / cabin filters → My2016 and workshop oil stock. */
+/** Plate → Navigator Pro oil / air / cabin filters → My2016 and workshop oil stock. */
 
 const inventoryLib = require("./inventory");
 const supplierNames = require("./supplier-names");
 const crossref = require("./my2016-filter-crossref");
-const rycoBrowser = require("./ryco-browser");
+const repcoNavigator = require("./repco-navigator");
 
 const SITE_URL = "https://ryco.co.nz/";
 const CACHE_MS = 10 * 60 * 1000;
@@ -283,10 +283,10 @@ async function lookupPlate(plateInput, options = {}) {
   if (!plate || plate.length > 8) {
     throw lookupError("Enter the registration, for example ABC123.", 400);
   }
-  const fetchImpl = options.fetchImpl || fetch;
   const items = options.items || [];
   const vehicleId = String(options.vehicleId || "").trim();
-  const searchImpl = options.searchPlate || rycoBrowser.searchPlate;
+  const searchImpl = options.searchPlate || repcoNavigator.searchPlate;
+  const partsImpl = options.partsForVehicle || repcoNavigator.partsForVehicle;
   const cacheKey = plate;
   const hit = cache.get(cacheKey);
   const fresh = hit && Date.now() - hit.at < CACHE_MS ? hit.value : null;
@@ -298,23 +298,39 @@ async function lookupPlate(plateInput, options = {}) {
       found = await searchImpl(plate);
     } catch (err) {
       if (err.status) throw err;
-      throw lookupError("Ryco did not answer. Try the plate again.", 502);
+      throw lookupError("Navigator Pro did not answer. Try the plate again.", 502);
     }
     if (!found.length) {
       throw lookupError("No car found for that plate. Check the registration.", 404);
     }
     const vehicles = [];
     for (const row of found) {
-      const payload = await resultsForVehicle(row.id, fetchImpl);
-      const presented = presentFilters(payload, [], row.label);
+      const presented = await partsImpl(row);
+      const oil = (presented.oil || []).map((item) => ({
+        ryco: item.partNo,
+        grade: item.grade || "",
+      }));
+      const air = (presented.air || []).map((item) => ({
+        ryco: item.partNo,
+        grade: item.grade || "",
+        my2016: crossref.airPartFor(item.partNo) || "",
+      }));
+      const cabin = (presented.cabin || []).map((item) => ({
+        ryco: item.partNo,
+        grade: item.grade || "",
+        my2016: crossref.cabinPartFor(item.partNo) || "",
+      }));
       vehicles.push({
-        ...presented.vehicle,
+        ...row,
         id: row.id,
-        label: presented.vehicle.label || row.label,
-        oil: presented.oil.map(({ stock, ...rest }) => rest),
-        air: presented.air.map(({ stock, ...rest }) => rest),
-        cabin: presented.cabin.map(({ stock, ...rest }) => rest),
-        cabinNotFitted: presented.cabinNotFitted,
+        label: row.label,
+        oilGrade: presented.oilGrade || "",
+        oilGrades: presented.oilGrades || [],
+        oilLitres: Number(presented.oilLitres) || 0,
+        oil,
+        air,
+        cabin,
+        cabinNotFitted: !cabin.length,
       });
     }
     value = { plate, vehicles, checkedAt: new Date().toISOString() };
@@ -361,6 +377,9 @@ async function lookupPlate(plateInput, options = {}) {
     air: selected?.air || [],
     cabin: selected?.cabin || [],
     cabinNotFitted: Boolean(selected?.cabinNotFitted),
+    oilGrade: selected?.oilGrade || "",
+    oilGrades: selected?.oilGrades || [],
+    oilLitres: Number(selected?.oilLitres) || 0,
     oilStock: selected?.oilStock || [],
     cached: Boolean(fresh),
     checkedAt: value.checkedAt,

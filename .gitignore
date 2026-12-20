@@ -29,6 +29,7 @@ uploads/*
 !uploads/.gitkeep
 .DS_Store
 .env
+data/repco-chrome-profile/
 *-credentials.json
 *service-account*.json
 google-service-account.json

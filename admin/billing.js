@@ -2713,13 +2713,21 @@ function billingFilterHtml(result) {
           return `Ryco ${row.ryco || "—"} · ${my}${qty ? ` · ${qty}` : ""}`;
         })
         .join("<br>") || "Ryco has no cabin filter listed.";
+  const oilGrade = selected.oilGrade || result.oilGrade || "";
+  const oilLitres = Number(selected.oilLitres || result.oilLitres) || 0;
+  const otherGrades = (selected.oilGrades || result.oilGrades || []).filter((grade) => grade && grade !== oilGrade);
+  const engineOil = oilGrade
+    ? `${oilGrade}${oilLitres ? ` · ${oilLitres} L with filter` : ""}${
+        otherGrades.length ? `<br><span class="muted small">Also listed: ${Admin.escapeHtml(otherGrades.join(", "))}</span>` : ""
+      }`
+    : "Navigator Pro has no engine oil listed.";
   return `<h3>Filters for ${Admin.escapeHtml(result.plate)}</h3>
     <p class="muted small">${Admin.escapeHtml(selected.label || "")}</p>
     ${picker}
+    <p><strong>Engine oil</strong><br>${engineOil}</p>
     <p><strong>Oil filter</strong><br>${oil || "Ryco has no oil filter listed."}</p>
     <p><strong>Air filter</strong><br>${air || "Ryco has no air filter listed."}</p>
-    <p><strong>Cabin filter</strong><br>${cabin}</p>
-    <p class="muted small">Engine-oil litres stay manual. Ryco does not list them.</p>`;
+    <p><strong>Cabin filter</strong><br>${cabin}</p>`;
 }
 
 function preselectBillingOilFilter(result) {
@@ -2727,6 +2735,26 @@ function preselectBillingOilFilter(result) {
   if (!select || select.value) return;
   const hits = result?.oilStock || [];
   const match = hits.find((row) => Number(row.qtyOnHand) > 0) || hits[0];
+  if (match?.id && [...select.options].some((opt) => opt.value === match.id)) {
+    select.value = match.id;
+  }
+}
+
+function preselectBillingEngineOil(result) {
+  const litresEl = document.getElementById("billing-service-litres");
+  const litres = Number(result?.oilLitres) || 0;
+  if (litresEl && litres > 0 && (!litresEl.value || Number(litresEl.value) === 4)) {
+    litresEl.value = String(litres);
+  }
+  const select = document.getElementById("billing-service-oil");
+  const grade = String(result?.oilGrade || "").toUpperCase();
+  if (!select || select.value || !grade) return;
+  const rows = serviceStockRows || [];
+  const match = rows.find((row) => {
+    if (row.category !== "engine_oil") return false;
+    const text = `${row.name || ""} ${row.partNumber || ""}`.toUpperCase().replace(/\s+/g, "");
+    return text.includes(grade.replace("-", "")) || text.includes(grade);
+  });
   if (match?.id && [...select.options].some((opt) => opt.value === match.id)) {
     select.value = match.id;
   }
@@ -2748,6 +2776,7 @@ function renderBillingFilterLookup(message, bad) {
   panel.hidden = false;
   panel.innerHTML = billingFilterHtml(billingFilterLookup);
   preselectBillingOilFilter(billingFilterLookup);
+  preselectBillingEngineOil(billingFilterLookup);
 }
 
 async function refreshBillingFilterLookup(vehicleId) {
@@ -2770,7 +2799,7 @@ async function refreshBillingFilterLookup(vehicleId) {
   const seq = ++billingFilterSeq;
   billingFilterPlate = plate;
   billingFilterBusy = true;
-  renderBillingFilterLookup("Looking up Ryco filters for this plate…");
+  renderBillingFilterLookup("Looking up Navigator Pro for this plate…");
   try {
     const query = nextVehicle
       ? `/api/filter-lookup?plate=${encodeURIComponent(plate)}&vehicleId=${encodeURIComponent(nextVehicle)}`
@@ -2873,6 +2902,7 @@ async function refreshServiceStockPrompt() {
   if (filterField) filterField.hidden = !needFilter;
   panel.hidden = false;
   preselectBillingOilFilter(billingFilterLookup);
+  preselectBillingEngineOil(billingFilterLookup);
 }
 
 function includedStockLine(item, qty) {
