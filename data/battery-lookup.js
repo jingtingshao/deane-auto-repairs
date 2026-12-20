@@ -4,7 +4,9 @@
 
 const crypto = require("crypto");
 const aaBatteries = require("./aa-batteries");
+const my2016Batteries = require("./my2016-batteries");
 const crossref = require("./battery-crossref");
+const my2016Crossref = require("./my2016-crossref");
 const inventoryLib = require("./inventory");
 
 const SITE_URL = "https://batterytown.co.nz/find-a-battery";
@@ -91,6 +93,20 @@ function aaOption(partNumber, items) {
     qtyOnHand: stock ? stock.qtyOnHand : 0,
     fittedIncl: fittedIncl(sellEx),
     inCatalogue: Boolean(catalogue),
+  };
+}
+
+function my2016Option(partNumber, items) {
+  const line = my2016Batteries.lineForPart(partNumber);
+  const stock = stockFor(partNumber, items);
+  const sellEx = stock?.sellEx || line?.sellPrice || 0;
+  return {
+    partNumber,
+    name: stock?.name || line?.name || `${partNumber} battery`,
+    fitment: line?.fitment || "",
+    qtyOnHand: stock ? stock.qtyOnHand : 0,
+    fittedIncl: fittedIncl(sellEx),
+    inCatalogue: Boolean(line),
   };
 }
 
@@ -210,6 +226,7 @@ async function partsForVehicle(vehicleId, fetchImpl, session, site) {
       .trim()
       .replace(/\b(\w+)(?:\s+\1\b)+/gi, "$1");
     const aa = crossref.aaPartFor(partNo, technology);
+    const my2016 = my2016Crossref.my2016PartFor(partNo, technology);
     return {
       partNo,
       better: String(row.SecPart || "") === "1" || /better|upgrade/i.test(String(row.LongFootnote || "")),
@@ -217,6 +234,7 @@ async function partsForVehicle(vehicleId, fetchImpl, session, site) {
       cca: String(product.cca || "").trim(),
       technology,
       aaPart: aa,
+      my2016Part: my2016,
     };
   });
 }
@@ -225,6 +243,7 @@ function attachStock(batteries, items) {
   return batteries.map((row) => ({
     ...row,
     aa: row.aaPart ? aaOption(row.aaPart, items) : null,
+    my2016: row.my2016Part ? my2016Option(row.my2016Part, items) : null,
   }));
 }
 
@@ -287,7 +306,7 @@ async function lookupPlate(plateInput, options = {}) {
       vehicles: value.vehicles.map((vehicle) => ({
         ...vehicle,
         batteries: attachStock(
-          vehicle.batteries.map(({ aa, ...row }) => row),
+          vehicle.batteries.map(({ aa, my2016, ...row }) => row),
           items
         ),
       })),

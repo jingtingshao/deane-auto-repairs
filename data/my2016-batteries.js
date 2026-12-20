@@ -27,8 +27,23 @@ const BATTERIES = [
   ["X17", 84],
 ];
 
+const crossref = require("./my2016-crossref");
+
 function buyEx(incl) {
   return inventoryLib.roundMoney(Number(incl) / (1 + inventoryLib.GST_RATE));
+}
+
+function lineForPart(part) {
+  const row = crossref.catalogueLine(part);
+  if (!row) return null;
+  const [partNumber, buyIncl, cca] = row;
+  const cost = buyEx(buyIncl);
+  return {
+    partNumber,
+    name: `${partNumber} battery`,
+    fitment: `${cca} CCA · ${WARRANTY}`,
+    sellPrice: inventoryLib.suggestPrice(cost, "battery").sell,
+  };
 }
 
 function stockLine([part, buyIncl]) {
@@ -97,5 +112,6 @@ module.exports = {
   WARRANTY,
   buyEx,
   stockLine,
+  lineForPart,
   applyToStock,
 };

@@ -20,28 +20,32 @@
     return `$${Math.round(n)}`;
   }
 
-  function stockLine(aa) {
-    if (!aa) return "No AA match yet. Check the code on the old battery.";
-    const qty = Number(aa.qtyOnHand) || 0;
+  function stockText(offer) {
+    const qty = Number(offer.qtyOnHand) || 0;
     const stock = qty > 0 ? `${qty} in stock` : "Order";
-    return `${stock} · fitted ${money(aa.fittedIncl)} incl GST`;
+    return `${stock} · fitted ${money(offer.fittedIncl)} incl GST`;
+  }
+
+  function offerBlock(label, offer) {
+    if (!offer) return "";
+    return `<p class="battery-finder-aa"><strong>${Admin.escapeHtml(label)} ${Admin.escapeHtml(offer.partNumber)}</strong> · ${Admin.escapeHtml(offer.name)}</p>
+         <p>${Admin.escapeHtml(stockText(offer))}</p>
+         ${offer.fitment ? `<p class="muted small">${Admin.escapeHtml(offer.fitment)}</p>` : ""}`;
   }
 
   function batteryCard(row) {
-    const aa = row.aa;
     const better = row.better ? `<span class="parts-guide-tag">Better</span>` : "";
     const tech = row.technology ? `<span class="parts-guide-tag">${Admin.escapeHtml(row.technology)}</span>` : "";
     const cca = row.cca ? `${Admin.escapeHtml(row.cca)} CCA` : "";
-    const aaBlock = aa
-      ? `<p class="battery-finder-aa"><strong>AA ${Admin.escapeHtml(aa.partNumber)}</strong> · ${Admin.escapeHtml(aa.name)}</p>
-         <p>${Admin.escapeHtml(stockLine(aa))}</p>
-         ${aa.fitment ? `<p class="muted small">${Admin.escapeHtml(aa.fitment)}</p>` : ""}`
-      : `<p class="battery-finder-aa">${Admin.escapeHtml(stockLine(null))}</p>`;
+    const offers = `${offerBlock("AA", row.aa)}${offerBlock("My2016", row.my2016)}`;
+    const missing = offers
+      ? offers
+      : `<p class="battery-finder-aa">No AA or My2016 match yet. Check the code on the old battery.</p>`;
     return `<article class="parts-guide-card battery-finder-card">
       <div class="parts-guide-tags">${better}${tech}</div>
       <h2>${Admin.escapeHtml(row.partNo || "Battery")}</h2>
       <p class="muted small">${cca}${row.note ? ` · ${Admin.escapeHtml(row.note)}` : ""}</p>
-      ${aaBlock}
+      ${missing}
     </article>`;
   }
 
@@ -66,7 +70,7 @@
            <p class="muted small">This plate matches more than one car. Pick the year and engine that match the vehicle.</p>`
         : "";
     if (!selected) {
-      resultEl.innerHTML = `${picker}<div class="empty">Pick the car that matches, then the AA battery will show.</div>`;
+      resultEl.innerHTML = `${picker}<div class="empty">Pick the car that matches, then the AA and My2016 batteries will show.</div>`;
       return;
     }
     const batteries = selected.batteries || [];

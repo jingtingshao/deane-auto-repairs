@@ -4,6 +4,7 @@
  */
 const assert = require("assert");
 const { aaPartFor } = require("../data/battery-crossref");
+const { my2016PartFor } = require("../data/my2016-crossref");
 const { lookupPlate, clearCache } = require("../data/battery-lookup");
 
 assert.strictEqual(aaPartFor("NS70"), "4503");
@@ -22,6 +23,18 @@ assert.strictEqual(aaPartFor("DIN55L", "AGM Starting") === "3552", false);
 assert.strictEqual(aaPartFor("55D23L", "EFB") === "2544", false);
 assert.strictEqual(aaPartFor("34B17L"), "6615");
 assert.strictEqual(aaPartFor("NOT-A-BATTERY"), "");
+assert.strictEqual(my2016PartFor("NS60ALPP"), "X4");
+assert.strictEqual(my2016PartFor("NS70L"), "X7");
+assert.strictEqual(my2016PartFor("55D23L"), "X1");
+assert.strictEqual(my2016PartFor("55D23L", "EFB"), "X3");
+assert.strictEqual(my2016PartFor("Q85", "EFB"), "X3");
+assert.strictEqual(my2016PartFor("N70ZL"), "");
+assert.strictEqual(my2016PartFor("N70ZL", "EFB"), "X2");
+assert.strictEqual(my2016PartFor("95D31R", "EFB"), "");
+assert.strictEqual(my2016PartFor("DIN65LH"), "X12");
+assert.strictEqual(my2016PartFor("DIN65LH", "AGM"), "X10");
+assert.strictEqual(my2016PartFor("NS40L"), "X11");
+assert.strictEqual(my2016PartFor("DIN65LH") === "X11", false);
 
 clearCache();
 lookupPlate("ABC123", { items: [] })
