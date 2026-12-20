@@ -3411,3 +3411,17 @@ label.check input {
 .billing-filter-lookup p {
   margin: 0.2rem 0;
 }
+
+.billing-filter-lookup .battery-finder-form {
+  margin: 0.55rem 0;
+}
+
+.filter-finder-choices {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.45rem 0 0;
+}
+
+.filter-finder-choices button {
+  text-align: left;
+}

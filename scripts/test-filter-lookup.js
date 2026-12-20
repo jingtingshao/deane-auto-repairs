@@ -4,7 +4,7 @@
  */
 const assert = require("assert");
 const { airPartFor, cabinPartFor, demioAirPart } = require("../data/my2016-filter-crossref");
-const { oilFilterMatches, lookupPlate, clearCache } = require("../data/filter-lookup");
+const { oilFilterMatches, lookupPlate, matchRyco, clearCache } = require("../data/filter-lookup");
 const { killBrowser } = require("../data/repco-navigator");
 
 assert.strictEqual(airPartFor("A456"), "S107");
@@ -54,6 +54,26 @@ assert.strictEqual(oilFilterMatches("R2620P", makaR), true);
 assert.strictEqual(oilFilterMatches("Z386", z386), true);
 assert.strictEqual(oilFilterMatches("Z372", z386), false);
 assert.strictEqual(oilFilterMatches("Z79", { category: "oil_filter", partNumber: "UJ-2775", name: "Oil filter Z79X Z142" }), false);
+
+const airMatch = matchRyco("A1559", [
+  { id: "air-1", category: "air_filter", partNumber: "S219", name: "S219 air filter", supplier: "My2016", qtyOnHand: 1, sellPrice: 18 },
+]);
+assert.strictEqual(airMatch.kind, "air");
+assert.strictEqual(airMatch.matches[0].my2016, "S219");
+assert.strictEqual(airMatch.matches[0].choices[0].partNumber, "S219");
+
+const cabinMatch = matchRyco("RCA164P", [
+  { id: "cabin-1", category: "cabin_filter", partNumber: "C203", name: "C203 cabin filter", supplier: "My2016", qtyOnHand: 1, sellPrice: 16 },
+]);
+assert.strictEqual(cabinMatch.kind, "cabin");
+assert.strictEqual(cabinMatch.matches[0].my2016, "C203");
+
+const cabinPrefix = matchRyco("RCA164", []);
+assert.ok(cabinPrefix.matches.some((row) => row.ryco === "RCA164P" && row.my2016 === "C203"));
+
+const oilMatch = matchRyco("R2620P", [topstar, makaP, makaR]);
+assert.strictEqual(oilMatch.kind, "oil");
+assert.strictEqual(oilMatch.choices.length, 3);
 
 if (process.argv.includes("--live")) {
   clearCache();

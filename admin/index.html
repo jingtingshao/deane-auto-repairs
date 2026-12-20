@@ -11,7 +11,7 @@
       href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Mono:wght@400;500&family=Kaushan+Script&family=Source+Sans+3:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="admin.css?v=20261220filter" />
+    <link rel="stylesheet" href="admin.css?v=20261221ryco" />
     <link rel="stylesheet" href="admin-refresh.css?v=20261111cash" />
   </head>
   <body>
@@ -637,14 +637,14 @@
 
         <section id="filter-finder-section" hidden>
           <div class="parts-guide-intro">
-            <p>Enter the registration. This checks Navigator Pro for the engine oil, litres, and filters, then matches air and cabin to My2016 and oil filters to Topstar and MAKA stock.</p>
+            <p>Look up the car on Ryco, then enter the Ryco number. Air and cabin match the My2016 sheet. Oil filters match Topstar and MAKA stock.</p>
           </div>
           <form id="filter-finder-form" class="battery-finder-form">
             <label class="list-search">
-              Registration
-              <input id="filter-finder-plate" type="text" placeholder="ABC123" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+              Ryco number
+              <input id="filter-finder-ryco" type="text" placeholder="R2620P, A1559, or RCA164P" autocomplete="off" autocapitalize="characters" spellcheck="false" />
             </label>
-            <button type="submit" class="primary">Find filters</button>
+            <button type="submit" class="primary">Match filters</button>
           </form>
           <p id="filter-finder-status" class="status-line" hidden></p>
           <div id="filter-finder-result"></div>
@@ -1160,7 +1160,18 @@
                   Excl. GST and Incl. GST can both include cents. Type either price and the other updates. The line total on the right is the GST-inclusive amount. For a tyre, search the size under Tyre price — that list is the website, and the invoice adds the tyre, the Tyrewise fee, and fitting so the three lines add up to the fitted price on www.deaneauto.co.nz. Typing a size such as 205/60R16 still adds the Tyrewise fee under it.
                 </p>
                 <div id="quick-adds" class="preset-row"></div>
-                <div id="billing-filter-lookup" class="billing-filter-lookup" hidden></div>
+                <div id="billing-filter-lookup" class="billing-filter-lookup">
+                  <h3>Match a Ryco number</h3>
+                  <p class="muted small">Look up the car on Ryco, then enter the Ryco number. Pick the matching stock part.</p>
+                  <div id="billing-filter-match-form" class="battery-finder-form">
+                    <label class="list-search">
+                      Ryco number
+                      <input id="billing-filter-ryco" type="text" placeholder="R2620P, A1559, or RCA164P" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+                    </label>
+                    <button type="button" class="primary" id="billing-filter-match-btn">Match</button>
+                  </div>
+                  <div id="billing-filter-match-result"></div>
+                </div>
                 <div id="billing-service-stock" class="service-stock" hidden>
                   <p class="service-stock-lead">
                     <strong>Which oil and oil filter?</strong>
@@ -1404,14 +1415,14 @@
     <script src="dashboard.js?v=20261118unpaid"></script>
     <script src="calendar.js?v=20261120smsaddr"></script>
     <script src="jobs.js?v=20261019workmatch"></script>
-    <script src="billing.js?v=20261220repco"></script>
+    <script src="billing.js?v=20261221ryco2"></script>
     <script src="inventory.js?v=20261220fitting"></script>
     <script src="reorder.js?v=20261208order"></script>
     <script src="supplier-invoices.js?v=20261128partmatch"></script>
     <script src="suppliers.js?v=20261123names"></script>
     <script src="parts-directory.js?v=20261021wreckers"></script>
     <script src="battery-finder.js?v=20261220my2016"></script>
-    <script src="filter-finder.js?v=20261220repco"></script>
+    <script src="filter-finder.js?v=20261221ryco"></script>
     <script src="tyre-prices.js?v=20261220fitting"></script>
     <script src="customers.js?v=20260906techcustomers"></script>
     <script src="referrals.js?v=20260906usedon"></script>

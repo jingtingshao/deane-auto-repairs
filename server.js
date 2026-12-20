@@ -11534,6 +11534,14 @@ app.get("/api/filter-lookup", requireAdmin, async (req, res) => {
   }
 });
 
+app.get("/api/filter-match", requireAdmin, (req, res) => {
+  try {
+    res.json(filterLookup.matchRyco(req.query.ryco, readInventoryItems()));
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message || "Could not match that Ryco number." });
+  }
+});
+
 app.get("/api/inventory/meta", requireOwnerAdmin, (_req, res) => {
   res.json({
     categories: inventoryLib.CATEGORIES,

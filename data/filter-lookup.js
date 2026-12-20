@@ -392,9 +392,112 @@ function clearCache() {
   buildAt = 0;
 }
 
+function cleanRyco(value) {
+  return String(value || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+}
+
+function rycoKind(part) {
+  const key = compact(part);
+  if (/^RCA/.test(key)) return "cabin";
+  if (/^A\d/.test(key)) return "air";
+  if (/^[RZ]\d/.test(key) || /^\d{3,5}P?$/.test(key)) return "oil";
+  if (crossref.airPartFor(key)) return "air";
+  if (crossref.cabinPartFor(key)) return "cabin";
+  return "";
+}
+
+function stockChoices(partNumber, items, category) {
+  const key = compact(partNumber);
+  if (!key) return [];
+  return (items || [])
+    .filter((row) => row.category === category && compact(row.partNumber) === key)
+    .map((row) => ({
+      id: row.id || "",
+      partNumber: row.partNumber || partNumber,
+      name: row.name || partNumber,
+      supplier: row.supplier || "",
+      category,
+      qtyOnHand: Number(row.qtyOnHand) || 0,
+      sellEx: Number(row.sellPrice) || 0,
+      fittedIncl: fittedIncl(row.sellPrice),
+      inStock: (Number(row.qtyOnHand) || 0) > 0,
+    }))
+    .sort((a, b) => {
+      const aq = a.qtyOnHand > 0 ? 0 : 1;
+      const bq = b.qtyOnHand > 0 ? 0 : 1;
+      if (aq !== bq) return aq - bq;
+      return String(a.supplier).localeCompare(String(b.supplier)) || String(a.partNumber).localeCompare(String(b.partNumber));
+    });
+}
+
+function cabinRycoRows(ryco) {
+  const key = compact(ryco);
+  const exact = crossref.cabinPartFor(key);
+  if (exact || crossref.CABIN.has(key)) {
+    return [{ ryco: key, my2016: exact || "" }];
+  }
+  if (key.length < 5) return [{ ryco: key, my2016: "" }];
+  const prefix = [];
+  for (const [rycoNo, my2016] of crossref.CABIN) {
+    if (rycoNo.startsWith(key)) prefix.push({ ryco: rycoNo, my2016 });
+  }
+  return prefix.length ? prefix : [{ ryco: key, my2016: "" }];
+}
+
+function matchRyco(rycoInput, items) {
+  const ryco = cleanRyco(rycoInput);
+  if (!ryco || ryco.length < 3 || ryco.length > 16) {
+    throw lookupError("Enter the Ryco number, for example R2620P, A1559, or RCA164P.", 400);
+  }
+  const kind = rycoKind(ryco);
+  if (!kind) {
+    throw lookupError("Enter a Ryco oil, air, or cabin number, for example R2620P, A1559, or RCA164P.", 400);
+  }
+  if (kind === "oil") {
+    const stock = oilStockMatches([ryco], items);
+    return {
+      ryco,
+      kind,
+      label: "Oil filter",
+      my2016: "",
+      choices: stock.map((row) => ({
+        id: row.id,
+        partNumber: row.partNumber,
+        name: row.name,
+        supplier: row.supplier,
+        category: "oil_filter",
+        qtyOnHand: row.qtyOnHand,
+        sellEx: row.sellEx,
+        fittedIncl: row.fittedIncl,
+        inStock: row.qtyOnHand > 0,
+        matchedRyco: row.matchedRyco,
+      })),
+    };
+  }
+  const mapped =
+    kind === "air"
+      ? [{ ryco, my2016: crossref.airPartFor(ryco) || "" }]
+      : cabinRycoRows(ryco);
+  const category = kind === "air" ? "air_filter" : "cabin_filter";
+  return {
+    ryco,
+    kind,
+    label: kind === "air" ? "Air filter" : "Cabin filter",
+    matches: mapped.map((row) => ({
+      ryco: row.ryco,
+      my2016: row.my2016,
+      choices: row.my2016 ? stockChoices(row.my2016, items, category) : [],
+    })),
+  };
+}
+
 module.exports = {
   cleanPlate,
+  cleanRyco,
   lookupPlate,
+  matchRyco,
   clearCache,
   oilFilterMatches,
   oilStockMatches,
