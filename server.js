@@ -1765,6 +1765,33 @@ function record5w30ReceivedBeforeInvoice() {
   }
 }
 
+/** Paid in full means the vehicle has left. Move the linked job card to Collected. */
+function markJobCollectedFromPaidInvoice(invoice) {
+  if (!invoiceIsFullyPaid(invoice)) return null;
+  const jobs = readJobs();
+  const jobId = String(invoice.jobId || "").trim();
+  const invoiceId = String(invoice.id || "").trim();
+  const index = jobs.findIndex(
+    (job) =>
+      (jobId && job.id === jobId) ||
+      (invoiceId && String(job.invoiceId || "") === invoiceId)
+  );
+  if (index < 0) return null;
+  const job = jobs[index];
+  const status = jobsLib.normalizeJobStatus(job.status, job.parts || []);
+  if (status === "collected") return job;
+  const changedAt = nowIso();
+  jobs[index] = {
+    ...job,
+    status: "collected",
+    readyAt: job.readyAt || job.updatedAt || job.createdAt || changedAt,
+    collectedAt: changedAt,
+    updatedAt: changedAt,
+  };
+  writeJobs(jobs);
+  return jobs[index];
+}
+
 function unlinkJobFromBilling(jobId) {
   const docs = readBilling();
   let changed = false;
@@ -6756,6 +6783,7 @@ app.post("/api/billing/:id/apply-referral-credits", requireAdmin, (req, res) => 
     const docs = readBilling();
     const index = docs.findIndex((d) => d.id === req.params.id);
     if (index < 0) return res.status(404).json({ error: billingMissingError() });
+    const wasPaid = invoiceIsFullyPaid(docs[index]);
     const result = referralsLib.applyCreditsToInvoice({
       storeRows: readReferrals(),
       invoice: docs[index],
@@ -6777,6 +6805,13 @@ app.post("/api/billing/:id/apply-referral-credits", requireAdmin, (req, res) => 
     });
     docs[index] = result.invoice;
     writeBilling(docs);
+    if (payment.paymentStatus === "paid" && !wasPaid) {
+      try {
+        markJobCollectedFromPaidInvoice(docs[index]);
+      } catch (err) {
+        console.error("Could not mark job collected after invoice payment:", err);
+      }
+    }
     if (payment.paymentStatus === "paid" && result.invoice.customerId) {
       try {
         persistQualifiedReferrals(result.invoice.customerId, docs);
@@ -8319,6 +8354,13 @@ app.post("/api/billing", requireAdmin, (req, res) => {
     }
   }
   writeBilling(docs);
+  if (doc.kind === "invoice" && invoiceIsFullyPaid(doc)) {
+    try {
+      markJobCollectedFromPaidInvoice(doc);
+    } catch (err) {
+      console.error("Could not mark job collected after invoice payment:", err);
+    }
+  }
   res.status(201).json(withBillingTotals(doc, true));
 });
 
@@ -8557,7 +8599,7 @@ app.put("/api/billing/:id", requireAdmin, requireCurrentBillingIfTech, (req, res
 
   writeBilling(docs);
 
-  if (next.kind === "invoice" && next.customerId) {
+  if (next.kind === "invoice") {
     try {
       const payment = normalizeInvoicePayment(
         next,
@@ -8571,7 +8613,12 @@ app.put("/api/billing/:id", requireAdmin, requireCurrentBillingIfTech, (req, res
           catalog.computeDocTotals(current)
         ).paymentStatus === "paid";
       if (payment.paymentStatus === "paid" && !wasPaid) {
-        persistQualifiedReferrals(next.customerId, docs);
+        try {
+          markJobCollectedFromPaidInvoice(docs[index]);
+        } catch (err) {
+          console.error("Could not mark job collected after invoice payment:", err);
+        }
+        if (next.customerId) persistQualifiedReferrals(next.customerId, docs);
       }
     } catch (err) {
       console.error("Could not qualify referrals:", err);
