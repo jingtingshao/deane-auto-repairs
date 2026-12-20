@@ -3334,3 +3334,39 @@ label.check input {
     flex-direction: column;
   }
 }
+
+.battery-finder-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: end;
+  margin-bottom: 0.8rem;
+}
+
+.battery-finder-form .list-search {
+  flex: 1 1 12rem;
+  margin: 0;
+}
+
+.battery-finder-form input {
+  text-transform: uppercase;
+}
+
+.battery-finder-list {
+  display: grid;
+  gap: 0.7rem;
+  margin: 0.7rem 0;
+}
+
+.battery-finder-vehicle h2,
+.battery-finder-card h2 {
+  margin: 0.2rem 0;
+}
+
+.battery-finder-aa {
+  margin: 0.45rem 0 0.15rem;
+}
+
+#battery-finder-status.error {
+  color: var(--attention);
+}
