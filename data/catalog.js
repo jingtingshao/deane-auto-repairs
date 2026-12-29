@@ -3,7 +3,7 @@
  * Line unitPriceIncl fields are stored excl. GST.
  * GST on advertised packages uses IRD 3/23 of the inclusive amount so totals
  * match the website ($49 special, $99, $125, $199, $299, $278, $378).
- * Public pages advertise the $49 WOF special until 31 December 2026.
+ * Public pages advertise the $49 WOF special until 31 January 2027.
  * After that date, invoice and homepage fall back to the regular $79 price.
  */
 
@@ -15,7 +15,7 @@ const QUOTE_VALID_DAYS = 7;
 const WOF_REGULAR_INCL = 79;
 /** Current special — same end as the homepage WOF card and opening popup. */
 const WOF_SPECIAL_INCL = 49;
-const WOF_SPECIAL_UNTIL = "2027-01-01T00:00:00+13:00";
+const WOF_SPECIAL_UNTIL = "2027-02-01T00:00:00+13:00";
 
 function wofSpecialActive(now = Date.now()) {
   return now < new Date(WOF_SPECIAL_UNTIL).getTime();

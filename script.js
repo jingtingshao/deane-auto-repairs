@@ -2,7 +2,7 @@
   const FORM_ENDPOINT = "/api/booking";
 
   const promo = document.querySelector("#wof-promo");
-  const wofExpires = new Date("2027-01-01T00:00:00+13:00");
+  const wofExpires = new Date("2027-02-01T00:00:00+13:00");
   const wofSpecialEnded = Date.now() >= wofExpires.getTime();
   if (wofSpecialEnded) {
     const wofCard = document.querySelector("#wof[data-wof-special]");
